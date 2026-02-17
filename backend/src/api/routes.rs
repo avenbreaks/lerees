@@ -29,7 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/logs/sources", get(log_sources))
         .route("/api/env", get(env_list))
         .route("/api/actions", get(actions_list))
-        .route("/api/actions/:id/run", post(action_run))
+        .route("/api/actions/{id}/run", post(action_run))
         .route("/api/db/status", get(db_status))
 }
 

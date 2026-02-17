@@ -67,7 +67,7 @@ pub async fn run_allowlisted(
     enforce_allowlist(&bin, allowlist)?;
 
     let start = Instant::now();
-    let mut child = Command::new(&bin)
+    let child = Command::new(&bin)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

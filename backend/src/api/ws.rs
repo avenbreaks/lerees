@@ -7,7 +7,7 @@ use axum::{
     routing::get,
     Router,
 };
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{agents::logs::preview_source_lines, state::AppState};
