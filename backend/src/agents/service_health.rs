@@ -1,9 +1,12 @@
-use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, time::{Duration, Instant}};
 
 use futures::future::join_all;
 use serde::Serialize;
 
-use crate::{api::envelope::timestamp_now, config::Service, state::AppState};
+use crate::{api::envelope::timestamp_now, config::Service, state::{AppState, ServiceHealthSignal}};
+
+const MAX_BACKOFF_MULTIPLIER: u64 = 8;
+const MAX_POLL_DELAY_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServiceStatus {
@@ -51,6 +54,18 @@ pub struct ServiceStatusSnapshotMeta {
     #[serde(rename = "staleAfterMs")]
     pub stale_after_ms: u64,
     pub stale: bool,
+    #[serde(rename = "serviceSignals")]
+    pub service_signals: BTreeMap<String, ServiceSignalMeta>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceSignalMeta {
+    #[serde(rename = "errorStreak")]
+    pub error_streak: u64,
+    #[serde(rename = "lastError")]
+    pub last_error: Option<String>,
+    #[serde(rename = "lastOkAt")]
+    pub last_ok_at: Option<String>,
 }
 
 pub fn start_background_pollers(state: AppState) {
@@ -59,14 +74,10 @@ pub fn start_background_pollers(state: AppState) {
         tokio::spawn(async move {
             loop {
                 let status = check_one(state.http_client.clone(), service.clone()).await;
-                {
-                    let mut cache = state.service_cache.write().await;
-                    cache.insert(status.name.clone(), status);
-                }
-                state.mark_service_refresh(RefreshSource::Background.as_str()).await;
+                let streak = apply_partial_service_status(&state, status, RefreshSource::Background).await;
 
-                let interval = service.health.interval_ms.max(500);
-                tokio::time::sleep(Duration::from_millis(interval)).await;
+                let delay = compute_poll_delay_ms(service.health.interval_ms.max(500), streak, &service.name);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
             }
         });
     }
@@ -83,12 +94,20 @@ pub async fn refresh_service_statuses(state: &AppState, source: RefreshSource) -
 
     let statuses = join_all(checks).await;
 
-    let mut cache = state.service_cache.write().await;
-    cache.clear();
-    for status in &statuses {
-        cache.insert(status.name.clone(), status.clone());
+    {
+        let mut cache = state.service_cache.write().await;
+        cache.clear();
+        for status in &statuses {
+            cache.insert(status.name.clone(), status.clone());
+        }
     }
-    drop(cache);
+
+    {
+        let mut signals = state.service_signals.write().await;
+        for status in &statuses {
+            update_signal(&mut signals, status);
+        }
+    }
 
     state.mark_service_refresh(source.as_str()).await;
 
@@ -116,6 +135,23 @@ pub async fn snapshot_service_statuses(state: &AppState) -> ServiceStatusSnapsho
         None => true,
     };
 
+    let service_signals = {
+        let signals = state.service_signals.read().await;
+        signals
+            .iter()
+            .map(|(service, signal)| {
+                (
+                    service.clone(),
+                    ServiceSignalMeta {
+                        error_streak: signal.error_streak,
+                        last_error: signal.last_error.clone(),
+                        last_ok_at: signal.last_ok_at.clone(),
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+
     ServiceStatusSnapshot {
         services,
         meta: ServiceStatusSnapshotMeta {
@@ -124,8 +160,61 @@ pub async fn snapshot_service_statuses(state: &AppState) -> ServiceStatusSnapsho
             refresh_count: meta.refresh_count,
             stale_after_ms,
             stale,
+            service_signals,
         },
     }
+}
+
+async fn apply_partial_service_status(state: &AppState, status: ServiceStatus, source: RefreshSource) -> u64 {
+    {
+        let mut cache = state.service_cache.write().await;
+        cache.insert(status.name.clone(), status.clone());
+    }
+
+    let streak = {
+        let mut signals = state.service_signals.write().await;
+        update_signal(&mut signals, &status)
+    };
+
+    state.mark_service_refresh(source.as_str()).await;
+
+    streak
+}
+
+fn update_signal(signals: &mut std::collections::HashMap<String, ServiceHealthSignal>, status: &ServiceStatus) -> u64 {
+    let signal = signals
+        .entry(status.name.clone())
+        .or_insert_with(ServiceHealthSignal::default);
+
+    if status.ok {
+        signal.error_streak = 0;
+        signal.last_error = None;
+        signal.last_ok_at = Some(status.checked_at.clone());
+    } else {
+        signal.error_streak = signal.error_streak.saturating_add(1);
+        signal.last_error = status.error.clone();
+    }
+
+    signal.error_streak
+}
+
+fn compute_poll_delay_ms(base_interval_ms: u64, error_streak: u64, service_name: &str) -> u64 {
+    let backoff_multiplier = if error_streak == 0 {
+        1
+    } else {
+        (1u64 << error_streak.min(3)).min(MAX_BACKOFF_MULTIPLIER)
+    };
+
+    let jitter_ceiling = (base_interval_ms / 5).max(50);
+    let jitter_seed = service_name
+        .bytes()
+        .fold(0u64, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u64));
+    let jitter_ms = jitter_seed % jitter_ceiling;
+
+    base_interval_ms
+        .saturating_mul(backoff_multiplier)
+        .saturating_add(jitter_ms)
+        .min(MAX_POLL_DELAY_MS)
 }
 
 async fn check_one(client: reqwest::Client, service: Service) -> ServiceStatus {
@@ -164,5 +253,25 @@ async fn check_one(client: reqwest::Client, service: Service) -> ServiceStatus {
             error: Some(err.to_string()),
             checked_at: timestamp_now(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_poll_delay_ms;
+
+    #[test]
+    fn poll_delay_increases_with_error_streak() {
+        let base = 5_000;
+        let delay_ok = compute_poll_delay_ms(base, 0, "api");
+        let delay_err = compute_poll_delay_ms(base, 2, "api");
+
+        assert!(delay_err > delay_ok);
+    }
+
+    #[test]
+    fn poll_delay_is_capped() {
+        let delay = compute_poll_delay_ms(30_000, 10, "api");
+        assert!(delay <= 60_000);
     }
 }

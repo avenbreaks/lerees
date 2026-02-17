@@ -16,12 +16,20 @@ pub struct ServiceCacheMeta {
     pub refresh_count: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ServiceHealthSignal {
+    pub error_streak: u64,
+    pub last_error: Option<String>,
+    pub last_ok_at: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<Config>,
     pub http_client: reqwest::Client,
     pub service_cache: Arc<RwLock<HashMap<String, ServiceStatus>>>,
     pub service_meta: Arc<RwLock<ServiceCacheMeta>>,
+    pub service_signals: Arc<RwLock<HashMap<String, ServiceHealthSignal>>>,
     pub logs_hub: Arc<LogsHub>,
 }
 
@@ -39,6 +47,7 @@ impl AppState {
             http_client,
             service_cache: Arc::new(RwLock::new(HashMap::new())),
             service_meta: Arc::new(RwLock::new(ServiceCacheMeta::default())),
+            service_signals: Arc::new(RwLock::new(HashMap::new())),
         };
 
         crate::agents::service_health::start_background_pollers(state.clone());

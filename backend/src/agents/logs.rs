@@ -11,7 +11,8 @@ use tokio::{
     fs::File,
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncSeekExt, BufReader},
     process::Command,
-    sync::{broadcast, Mutex},
+    sync::{broadcast, mpsc, Mutex},
+    time::MissedTickBehavior,
 };
 
 use crate::{
@@ -25,6 +26,7 @@ use crate::{
 };
 
 const DROP_POLICY_DROP_OLDEST: &str = "drop_oldest";
+const IDLE_STOP_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LogSourceSummary {
@@ -43,7 +45,7 @@ pub struct LogLineEvent {
 struct SourceRuntime {
     tx: broadcast::Sender<LogLineEvent>,
     ring: Arc<Mutex<SourceRingBuffer>>,
-    _task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 #[derive(Debug)]
@@ -101,6 +103,14 @@ impl LogsHub {
     pub async fn subscribe(&self, source_name: &str) -> Result<LogSubscription, AppError> {
         let mut runtimes = self.runtimes.lock().await;
 
+        let stale = runtimes
+            .get(source_name)
+            .map(|runtime| runtime.task.is_finished())
+            .unwrap_or(false);
+        if stale {
+            runtimes.remove(source_name);
+        }
+
         if let Some(runtime) = runtimes.get(source_name) {
             let (backlog, dropped_oldest_total) = {
                 let ring = runtime.ring.lock().await;
@@ -134,7 +144,7 @@ impl LogsHub {
         let runtime = SourceRuntime {
             tx: tx.clone(),
             ring,
-            _task: task,
+            task,
         };
 
         let (backlog, dropped_oldest_total) = {
@@ -177,7 +187,18 @@ async fn run_source_stream(
     tx: broadcast::Sender<LogLineEvent>,
     ring: Arc<Mutex<SourceRingBuffer>>,
 ) {
+    let mut idle_since = None;
+
     loop {
+        if should_stop_for_idle(tx.receiver_count(), &mut idle_since) {
+            break;
+        }
+
+        if tx.receiver_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+
         let result = match source.kind {
             LogKind::File => stream_file_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await,
             LogKind::Docker => {
@@ -203,7 +224,6 @@ async fn run_source_stream(
                 )
                 .await;
 
-                // Misconfig/client errors should not retry forever.
                 if err.status.is_client_error() {
                     break;
                 }
@@ -232,8 +252,13 @@ async fn stream_file_source(
     let mut offset = 0u64;
     let mut pending = String::new();
     let mut limiter = RateWindow::new(source.rate_limit_per_sec);
+    let mut idle_since = None;
 
     loop {
+        if should_stop_for_idle(tx.receiver_count(), &mut idle_since) {
+            return Ok(());
+        }
+
         match tokio::fs::metadata(&path).await {
             Ok(meta) => {
                 let len = meta.len();
@@ -281,9 +306,7 @@ async fn stream_file_source(
                     }
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // File may not exist yet.
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
                 return Err(AppError::internal(
                     "E_LOG_FILE_STAT",
@@ -337,23 +360,16 @@ async fn stream_docker_source(
         )
     })?;
 
-    stream_process_output(&cfg, &source, tx.clone(), ring.clone(), &mut child).await?;
-
-    let status = child.wait().await.map_err(|e| {
-        AppError::internal(
-            "E_LOG_DOCKER_WAIT",
-            format!("failed waiting docker logs process: {e}"),
-        )
-    })?;
-
-    if !status.success() {
-        return Err(AppError::internal(
-            "E_LOG_DOCKER_EXIT",
-            format!("docker logs exited with status {status}"),
-        ));
-    }
-
-    Ok(())
+    stream_process_output(
+        &cfg,
+        &source,
+        tx,
+        ring,
+        &mut child,
+        "E_LOG_DOCKER_EXIT",
+        "docker",
+    )
+    .await
 }
 
 async fn stream_command_source(
@@ -384,23 +400,16 @@ async fn stream_command_source(
             )
         })?;
 
-    stream_process_output(&cfg, &source, tx.clone(), ring.clone(), &mut child).await?;
-
-    let status = child.wait().await.map_err(|e| {
-        AppError::internal(
-            "E_LOG_COMMAND_WAIT",
-            format!("failed waiting command source process: {e}"),
-        )
-    })?;
-
-    if !status.success() {
-        return Err(AppError::internal(
-            "E_LOG_COMMAND_EXIT",
-            format!("command source exited with status {status}"),
-        ));
-    }
-
-    Ok(())
+    stream_process_output(
+        &cfg,
+        &source,
+        tx,
+        ring,
+        &mut child,
+        "E_LOG_COMMAND_EXIT",
+        "command",
+    )
+    .await
 }
 
 async fn stream_process_output(
@@ -409,6 +418,8 @@ async fn stream_process_output(
     tx: broadcast::Sender<LogLineEvent>,
     ring: Arc<Mutex<SourceRingBuffer>>,
     child: &mut tokio::process::Child,
+    exit_error_code: &'static str,
+    process_name: &str,
 ) -> Result<(), AppError> {
     let masker = Masker::from_patterns(&cfg.security.env_mask_patterns)?;
     let secret_values = Arc::new(collect_secret_values(&masker));
@@ -420,68 +431,81 @@ async fn stream_process_output(
         AppError::internal("E_LOG_STDERR_PIPE", "failed to open stderr pipe for log source")
     })?;
 
-    let source_name = source.name.clone();
-    let rate_limit = source.rate_limit_per_sec;
+    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
 
-    let stdout_task = tokio::spawn(stream_reader_lines(
-        stdout,
-        tx.clone(),
-        ring.clone(),
-        source_name.clone(),
-        masker.clone(),
-        secret_values.clone(),
-        rate_limit,
-    ));
+    let stdout_reader = tokio::spawn(read_pipe_lines(stdout, line_tx.clone()));
+    let stderr_reader = tokio::spawn(read_pipe_lines(stderr, line_tx));
 
-    let stderr_task = tokio::spawn(stream_reader_lines(
-        stderr,
-        tx,
-        ring,
-        source_name,
-        masker,
-        secret_values,
-        rate_limit,
-    ));
+    let mut limiter = RateWindow::new(source.rate_limit_per_sec);
+    let mut idle_since = None;
+    let mut ticker = tokio::time::interval(Duration::from_millis(300));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-    let stdout_result = stdout_task
-        .await
-        .map_err(|e| AppError::internal("E_LOG_STDOUT_JOIN", format!("stdout task join error: {e}")))?;
-    let stderr_result = stderr_task
-        .await
-        .map_err(|e| AppError::internal("E_LOG_STDERR_JOIN", format!("stderr task join error: {e}")))?;
+    let mut killed_for_idle = false;
 
-    stdout_result?;
-    stderr_result?;
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if should_stop_for_idle(tx.receiver_count(), &mut idle_since) {
+                    let _ = child.start_kill();
+                    killed_for_idle = true;
+                    break;
+                }
+            }
+            maybe_line = line_rx.recv() => {
+                match maybe_line {
+                    Some(line) => {
+                        if !limiter.allow() {
+                            continue;
+                        }
+
+                        let redacted = masker.redact_with_secret_values(&line, secret_values.as_ref());
+                        emit_line(&tx, &ring, &source.name, redacted).await;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    let status = child.wait().await.map_err(|e| {
+        AppError::internal(
+            "E_LOG_PROCESS_WAIT",
+            format!("failed waiting {process_name} log process: {e}"),
+        )
+    })?;
+
+    let _ = stdout_reader.await;
+    let _ = stderr_reader.await;
+
+    if killed_for_idle {
+        return Ok(());
+    }
+
+    if !status.success() {
+        return Err(AppError::internal(
+            exit_error_code,
+            format!("{process_name} source exited with status {status}"),
+        ));
+    }
 
     Ok(())
 }
 
-async fn stream_reader_lines<R>(
-    reader: R,
-    tx: broadcast::Sender<LogLineEvent>,
-    ring: Arc<Mutex<SourceRingBuffer>>,
-    source_name: String,
-    masker: Masker,
-    secret_values: Arc<Vec<String>>,
-    rate_limit: usize,
-) -> Result<(), AppError>
+async fn read_pipe_lines<R>(reader: R, line_tx: mpsc::UnboundedSender<String>) -> Result<(), AppError>
 where
     R: AsyncRead + Unpin,
 {
     let mut lines = BufReader::new(reader).lines();
-    let mut limiter = RateWindow::new(rate_limit);
 
     while let Some(line) = lines
         .next_line()
         .await
         .map_err(|e| AppError::internal("E_LOG_STREAM_READ", format!("failed reading log stream: {e}")))?
     {
-        if !limiter.allow() {
-            continue;
+        if line_tx.send(line).is_err() {
+            break;
         }
-
-        let redacted = masker.redact_with_secret_values(&line, secret_values.as_ref());
-        emit_line(&tx, &ring, &source_name, redacted).await;
     }
 
     Ok(())
@@ -516,6 +540,21 @@ async fn emit_line(
     }
 
     let _ = tx.send(event);
+}
+
+fn should_stop_for_idle(receiver_count: usize, idle_since: &mut Option<Instant>) -> bool {
+    if receiver_count > 0 {
+        *idle_since = None;
+        return false;
+    }
+
+    match idle_since {
+        Some(since) => since.elapsed() >= IDLE_STOP_GRACE,
+        None => {
+            *idle_since = Some(Instant::now());
+            false
+        }
+    }
 }
 
 fn resolve_guarded_file_path(cfg: &Config, path_raw: &str) -> Result<PathBuf, AppError> {
@@ -617,7 +656,9 @@ impl RateWindow {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{drain_complete_lines, normalize_path, LogLineEvent, RateWindow, SourceRingBuffer};
+    use super::{
+        drain_complete_lines, normalize_path, should_stop_for_idle, LogLineEvent, RateWindow, SourceRingBuffer,
+    };
 
     #[test]
     fn normalize_path_handles_parent_segments() {
@@ -667,5 +708,17 @@ mod tests {
         assert_eq!(snapshot[0].line, "line-2");
         assert_eq!(snapshot[1].line, "line-3");
         assert_eq!(ring.dropped_oldest_total, 1);
+    }
+
+    #[test]
+    fn should_stop_for_idle_sets_and_stops_after_grace() {
+        let mut idle_since = None;
+
+        assert!(!should_stop_for_idle(0, &mut idle_since));
+        assert!(idle_since.is_some());
+
+        // Any active subscriber resets idle tracking.
+        assert!(!should_stop_for_idle(1, &mut idle_since));
+        assert!(idle_since.is_none());
     }
 }

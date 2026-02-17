@@ -92,9 +92,21 @@ pub fn validate(cfg: &Config) -> Result<()> {
         bail!("security.commandAllowlist must not be empty when actions or command logs exist")
     }
 
+    let mut db_target_names = HashSet::new();
     for target in &cfg.db.targets {
         if target.name.trim().is_empty() {
             bail!("db target name cannot be empty")
+        }
+        if !db_target_names.insert(target.name.to_lowercase()) {
+            bail!("duplicate db target name: {}", target.name)
+        }
+        let kind = target.kind.trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "postgres" | "postgresql" | "redis") {
+            bail!(
+                "unsupported db target type for {}: {} (allowed: postgres, postgresql, redis)",
+                target.name,
+                target.kind
+            )
         }
         if target.url_env_key.trim().is_empty() {
             bail!("db target urlEnvKey cannot be empty: {}", target.name)
