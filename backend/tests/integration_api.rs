@@ -88,3 +88,47 @@ async fn db_status_disabled_returns_disabled_payload() {
     assert_eq!(payload["ok"], true);
     assert_eq!(payload["data"]["enabled"], false);
 }
+
+#[tokio::test]
+async fn services_status_returns_cache_metadata() {
+    let state = AppState::new(Config::default()).await.unwrap();
+    let app = router(state);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/services/status")
+        .body(Body::empty())
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["meta"]["lastRefreshSource"], "on_demand");
+    assert!(payload["data"]["meta"]["refreshCount"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(payload["data"]["meta"]["stale"], false);
+}
+
+#[tokio::test]
+async fn services_status_refresh_marks_manual_source() {
+    let state = AppState::new(Config::default()).await.unwrap();
+    let app = router(state);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/services/status/refresh")
+        .body(Body::empty())
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["meta"]["lastRefreshSource"], "manual");
+    assert!(payload["data"]["meta"]["refreshCount"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(payload["data"]["meta"]["stale"], false);
+}

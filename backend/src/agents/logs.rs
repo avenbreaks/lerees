@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Component, Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+const DROP_POLICY_DROP_OLDEST: &str = "drop_oldest";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LogSourceSummary {
     pub name: String,
@@ -40,7 +42,46 @@ pub struct LogLineEvent {
 #[derive(Debug)]
 struct SourceRuntime {
     tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
     _task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Debug)]
+struct SourceRingBuffer {
+    entries: VecDeque<LogLineEvent>,
+    capacity: usize,
+    dropped_oldest_total: u64,
+}
+
+impl SourceRingBuffer {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: VecDeque::with_capacity(capacity),
+            capacity: capacity.max(1),
+            dropped_oldest_total: 0,
+        }
+    }
+
+    fn push(&mut self, event: LogLineEvent) {
+        while self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+            self.dropped_oldest_total = self.dropped_oldest_total.saturating_add(1);
+        }
+
+        self.entries.push_back(event);
+    }
+
+    fn snapshot(&self) -> Vec<LogLineEvent> {
+        self.entries.iter().cloned().collect()
+    }
+}
+
+#[derive(Debug)]
+pub struct LogSubscription {
+    pub receiver: broadcast::Receiver<LogLineEvent>,
+    pub backlog: Vec<LogLineEvent>,
+    pub drop_policy: &'static str,
+    pub dropped_oldest_total: u64,
 }
 
 #[derive(Debug)]
@@ -57,14 +98,21 @@ impl LogsHub {
         }
     }
 
-    pub async fn subscribe(
-        &self,
-        source_name: &str,
-    ) -> Result<broadcast::Receiver<LogLineEvent>, AppError> {
+    pub async fn subscribe(&self, source_name: &str) -> Result<LogSubscription, AppError> {
         let mut runtimes = self.runtimes.lock().await;
 
         if let Some(runtime) = runtimes.get(source_name) {
-            return Ok(runtime.tx.subscribe());
+            let (backlog, dropped_oldest_total) = {
+                let ring = runtime.ring.lock().await;
+                (ring.snapshot(), ring.dropped_oldest_total)
+            };
+
+            return Ok(LogSubscription {
+                receiver: runtime.tx.subscribe(),
+                backlog,
+                drop_policy: DROP_POLICY_DROP_OLDEST,
+                dropped_oldest_total,
+            });
         }
 
         let source = find_source(&self.cfg, source_name)
@@ -73,23 +121,35 @@ impl LogsHub {
 
         let channel_size = source.max_lines.clamp(128, 4_096);
         let (tx, _) = broadcast::channel(channel_size);
+        let ring = Arc::new(Mutex::new(SourceRingBuffer::new(source.max_lines)));
 
         let cfg = self.cfg.clone();
         let source_name_key = source.name.clone();
         let tx_clone = tx.clone();
+        let ring_clone = ring.clone();
         let task = tokio::spawn(async move {
-            run_source_stream(cfg, source, tx_clone).await;
+            run_source_stream(cfg, source, tx_clone, ring_clone).await;
         });
 
-        runtimes.insert(
-            source_name_key,
-            SourceRuntime {
-                tx: tx.clone(),
-                _task: task,
-            },
-        );
+        let runtime = SourceRuntime {
+            tx: tx.clone(),
+            ring,
+            _task: task,
+        };
 
-        Ok(tx.subscribe())
+        let (backlog, dropped_oldest_total) = {
+            let ring = runtime.ring.lock().await;
+            (ring.snapshot(), ring.dropped_oldest_total)
+        };
+
+        runtimes.insert(source_name_key, runtime);
+
+        Ok(LogSubscription {
+            receiver: tx.subscribe(),
+            backlog,
+            drop_policy: DROP_POLICY_DROP_OLDEST,
+            dropped_oldest_total,
+        })
     }
 }
 
@@ -111,12 +171,21 @@ pub fn find_source<'a>(cfg: &'a Config, source_name: &str) -> Option<&'a LogSour
     cfg.logs.iter().find(|source| source.name == source_name)
 }
 
-async fn run_source_stream(cfg: Arc<Config>, source: LogSource, tx: broadcast::Sender<LogLineEvent>) {
+async fn run_source_stream(
+    cfg: Arc<Config>,
+    source: LogSource,
+    tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
+) {
     loop {
         let result = match source.kind {
-            LogKind::File => stream_file_source(cfg.clone(), source.clone(), tx.clone()).await,
-            LogKind::Docker => stream_docker_source(cfg.clone(), source.clone(), tx.clone()).await,
-            LogKind::Command => stream_command_source(cfg.clone(), source.clone(), tx.clone()).await,
+            LogKind::File => stream_file_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await,
+            LogKind::Docker => {
+                stream_docker_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await
+            }
+            LogKind::Command => {
+                stream_command_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await
+            }
         };
 
         match result {
@@ -128,9 +197,11 @@ async fn run_source_stream(cfg: Arc<Config>, source: LogSource, tx: broadcast::S
             Err(err) => {
                 emit_line(
                     &tx,
+                    &ring,
                     &source.name,
                     format!("[{}] {}", err.code, err.message),
-                );
+                )
+                .await;
 
                 // Misconfig/client errors should not retry forever.
                 if err.status.is_client_error() {
@@ -147,6 +218,7 @@ async fn stream_file_source(
     cfg: Arc<Config>,
     source: LogSource,
     tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
 ) -> Result<(), AppError> {
     let path_raw = source
         .path
@@ -204,7 +276,7 @@ async fn stream_file_source(
                             }
 
                             let line = masker.redact_with_secret_values(&line, &secret_values);
-                            emit_line(&tx, &source.name, line);
+                            emit_line(&tx, &ring, &source.name, line).await;
                         }
                     }
                 }
@@ -224,7 +296,7 @@ async fn stream_file_source(
             let chunk = pending.split_off(0);
             let line = masker.redact_with_secret_values(chunk.trim_end(), &secret_values);
             if !line.is_empty() {
-                emit_line(&tx, &source.name, line);
+                emit_line(&tx, &ring, &source.name, line).await;
             }
         }
 
@@ -236,6 +308,7 @@ async fn stream_docker_source(
     cfg: Arc<Config>,
     source: LogSource,
     tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
 ) -> Result<(), AppError> {
     let container = source.container.as_deref().ok_or_else(|| {
         AppError::bad_request(
@@ -264,7 +337,7 @@ async fn stream_docker_source(
         )
     })?;
 
-    stream_process_output(&cfg, &source, tx.clone(), &mut child).await?;
+    stream_process_output(&cfg, &source, tx.clone(), ring.clone(), &mut child).await?;
 
     let status = child.wait().await.map_err(|e| {
         AppError::internal(
@@ -287,6 +360,7 @@ async fn stream_command_source(
     cfg: Arc<Config>,
     source: LogSource,
     tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
 ) -> Result<(), AppError> {
     let command_raw = source.command.as_deref().ok_or_else(|| {
         AppError::bad_request(
@@ -310,7 +384,7 @@ async fn stream_command_source(
             )
         })?;
 
-    stream_process_output(&cfg, &source, tx.clone(), &mut child).await?;
+    stream_process_output(&cfg, &source, tx.clone(), ring.clone(), &mut child).await?;
 
     let status = child.wait().await.map_err(|e| {
         AppError::internal(
@@ -333,6 +407,7 @@ async fn stream_process_output(
     cfg: &Config,
     source: &LogSource,
     tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
     child: &mut tokio::process::Child,
 ) -> Result<(), AppError> {
     let masker = Masker::from_patterns(&cfg.security.env_mask_patterns)?;
@@ -351,6 +426,7 @@ async fn stream_process_output(
     let stdout_task = tokio::spawn(stream_reader_lines(
         stdout,
         tx.clone(),
+        ring.clone(),
         source_name.clone(),
         masker.clone(),
         secret_values.clone(),
@@ -360,6 +436,7 @@ async fn stream_process_output(
     let stderr_task = tokio::spawn(stream_reader_lines(
         stderr,
         tx,
+        ring,
         source_name,
         masker,
         secret_values,
@@ -382,6 +459,7 @@ async fn stream_process_output(
 async fn stream_reader_lines<R>(
     reader: R,
     tx: broadcast::Sender<LogLineEvent>,
+    ring: Arc<Mutex<SourceRingBuffer>>,
     source_name: String,
     masker: Masker,
     secret_values: Arc<Vec<String>>,
@@ -403,7 +481,7 @@ where
         }
 
         let redacted = masker.redact_with_secret_values(&line, secret_values.as_ref());
-        emit_line(&tx, &source_name, redacted);
+        emit_line(&tx, &ring, &source_name, redacted).await;
     }
 
     Ok(())
@@ -420,12 +498,24 @@ fn ensure_binary_allowlisted(bin: &str, allowlist: &[String]) -> Result<(), AppE
     ))
 }
 
-fn emit_line(tx: &broadcast::Sender<LogLineEvent>, source: &str, line: String) {
-    let _ = tx.send(LogLineEvent {
+async fn emit_line(
+    tx: &broadcast::Sender<LogLineEvent>,
+    ring: &Arc<Mutex<SourceRingBuffer>>,
+    source: &str,
+    line: String,
+) {
+    let event = LogLineEvent {
         source: source.to_string(),
         line,
         timestamp: timestamp_now(),
-    });
+    };
+
+    {
+        let mut ring = ring.lock().await;
+        ring.push(event.clone());
+    }
+
+    let _ = tx.send(event);
 }
 
 fn resolve_guarded_file_path(cfg: &Config, path_raw: &str) -> Result<PathBuf, AppError> {
@@ -527,7 +617,7 @@ impl RateWindow {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{drain_complete_lines, normalize_path, RateWindow};
+    use super::{drain_complete_lines, normalize_path, LogLineEvent, RateWindow, SourceRingBuffer};
 
     #[test]
     fn normalize_path_handles_parent_segments() {
@@ -550,5 +640,32 @@ mod tests {
         assert!(rate.allow());
         assert!(rate.allow());
         assert!(!rate.allow());
+    }
+
+    #[test]
+    fn ring_buffer_drops_oldest_when_full() {
+        let mut ring = SourceRingBuffer::new(2);
+
+        ring.push(LogLineEvent {
+            source: "demo".to_string(),
+            line: "line-1".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+        });
+        ring.push(LogLineEvent {
+            source: "demo".to_string(),
+            line: "line-2".to_string(),
+            timestamp: "2026-01-01T00:00:01Z".to_string(),
+        });
+        ring.push(LogLineEvent {
+            source: "demo".to_string(),
+            line: "line-3".to_string(),
+            timestamp: "2026-01-01T00:00:02Z".to_string(),
+        });
+
+        let snapshot = ring.snapshot();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].line, "line-2");
+        assert_eq!(snapshot[1].line, "line-3");
+        assert_eq!(ring.dropped_oldest_total, 1);
     }
 }

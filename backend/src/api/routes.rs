@@ -11,7 +11,7 @@ use crate::{
         db_ping::check_db_status,
         env_inspector::collect_masked_env,
         logs::list_sources,
-        service_health::{refresh_service_statuses, snapshot_service_statuses},
+        service_health::{refresh_service_statuses, snapshot_service_statuses, RefreshSource},
     },
     api::envelope::ok,
     config::{Config, LogKind},
@@ -63,15 +63,22 @@ async fn services(State(state): State<AppState>) -> Json<crate::api::envelope::E
 }
 
 async fn services_status(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
-    let statuses = snapshot_service_statuses(&state).await;
-    ok(serde_json::json!({ "services": statuses }))
+    let snapshot = snapshot_service_statuses(&state).await;
+    ok(serde_json::json!({
+        "services": snapshot.services,
+        "meta": snapshot.meta,
+    }))
 }
 
 async fn services_status_refresh(
     State(state): State<AppState>,
 ) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
-    let statuses = refresh_service_statuses(&state).await;
-    ok(serde_json::json!({ "services": statuses }))
+    let _ = refresh_service_statuses(&state, RefreshSource::Manual).await;
+    let snapshot = snapshot_service_statuses(&state).await;
+    ok(serde_json::json!({
+        "services": snapshot.services,
+        "meta": snapshot.meta,
+    }))
 }
 
 async fn log_sources(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {

@@ -81,8 +81,41 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
                 }
 
                 match state.logs_hub.subscribe(&sub.source).await {
-                    Ok(mut receiver) => {
+                    Ok(subscription) => {
+                        if subscription.dropped_oldest_total > 0 {
+                            let dropped_event = serde_json::json!({
+                                "event": "logs:dropped",
+                                "payload": {
+                                    "source": sub.source.clone(),
+                                    "dropped": subscription.dropped_oldest_total,
+                                    "policy": subscription.drop_policy,
+                                    "scope": "ring_buffer"
+                                }
+                            })
+                            .to_string();
+
+                            if outgoing_tx.send(dropped_event).is_err() {
+                                break;
+                            }
+                        }
+
+                        for event in subscription.backlog {
+                            let message = serde_json::json!({
+                                "event": "logs:line",
+                                "payload": event,
+                            })
+                            .to_string();
+
+                            if outgoing_tx.send(message).is_err() {
+                                break;
+                            }
+                        }
+
                         let outgoing = outgoing_tx.clone();
+                        let source_name = sub.source.clone();
+                        let drop_policy = subscription.drop_policy.to_string();
+                        let mut receiver = subscription.receiver;
+
                         stream_task = Some(tokio::spawn(async move {
                             loop {
                                 match receiver.recv().await {
@@ -97,8 +130,21 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
                                             break;
                                         }
                                     }
-                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                        continue;
+                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                        let dropped_event = serde_json::json!({
+                                            "event": "logs:dropped",
+                                            "payload": {
+                                                "source": source_name.clone(),
+                                                "dropped": skipped,
+                                                "policy": drop_policy.clone(),
+                                                "scope": "subscriber"
+                                            }
+                                        })
+                                        .to_string();
+
+                                        if outgoing.send(dropped_event).is_err() {
+                                            break;
+                                        }
                                     }
                                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                                         break;
