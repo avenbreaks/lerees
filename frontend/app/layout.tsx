@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+
+import MainNav from "./MainNav";
 
 import "./globals.css";
 
@@ -8,35 +9,34 @@ export const metadata: Metadata = {
   description: "Local Dev Productivity Dashboard"
 };
 
-const nav = [
-  { href: "/", label: "Dashboard" },
-  { href: "/services", label: "Services" },
-  { href: "/logs", label: "Logs" },
-  { href: "/env", label: "Env" },
-  { href: "/actions", label: "Actions" }
-];
-
 export default function RootLayout({
   children
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const apiBase = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:4000";
+
   return (
     <html lang="en">
       <body>
-        <header className="site-header">
-          <div className="container">
-            <h1>lerees</h1>
-            <nav>
-              {nav.map((item) => (
-                <Link key={item.href} href={item.href}>
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
-          </div>
-        </header>
-        <main className="container">{children}</main>
+        <div className="app-root">
+          <header className="shell-header">
+            <div className="shell-inner">
+              <div className="brand">
+                <span className="brand-dot" />
+                <div>
+                  <p className="brand-name">lerees</p>
+                  <p className="brand-sub">local dev dashboard</p>
+                </div>
+              </div>
+              <p className="shell-api mono">api: {apiBase}</p>
+            </div>
+            <div className="shell-inner">
+              <MainNav />
+            </div>
+          </header>
+          <main className="content">{children}</main>
+        </div>
       </body>
     </html>
   );

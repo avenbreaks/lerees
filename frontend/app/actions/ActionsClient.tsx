@@ -55,27 +55,30 @@ export default function ActionsClient({ actions }: Props) {
   }
 
   if (actions.length === 0) {
-    return <p>No actions configured.</p>;
+    return <section className="section empty">No actions configured.</section>;
   }
 
   return (
-    <div>
+    <div className="page-stack">
       {actions.map((action) => (
-        <div className="panel" key={action.id}>
-          <p>
-            <strong>{action.label}</strong> <span className="tag">{action.id}</span>{" "}
-            <span className="tag">timeout {action.timeoutMs}ms</span>{" "}
-            {action.confirm && <span className="tag">confirm required</span>}
-          </p>
-          <button onClick={() => runAction(action)} disabled={running === action.id}>
-            {running === action.id ? "Running..." : "Run"}
+        <section className="section" key={action.id}>
+          <div className="section-head">
+            <div>
+              <h3 className="section-title">{action.label}</h3>
+              <p className="section-sub mono">action/{action.id}</p>
+            </div>
+            <div className="actions-row">
+              <span className="tag mono">timeout {action.timeoutMs}ms</span>
+              {action.confirm && <span className="status-chip chip-warn">confirm required</span>}
+            </div>
+          </div>
+
+          <button className="button-ghost" onClick={() => runAction(action)} disabled={running === action.id} type="button">
+            {running === action.id ? "Running..." : "Run action"}
           </button>
-          {outputs[action.id] && (
-            <pre style={{ marginTop: "0.75rem" }}>
-              <code>{outputs[action.id]}</code>
-            </pre>
-          )}
-        </div>
+
+          {outputs[action.id] && <pre className="console">{outputs[action.id]}</pre>}
+        </section>
       ))}
     </div>
   );

@@ -1,5 +1,7 @@
 import { fetchEnvelope } from "@/lib/api";
 
+import ServicesClient from "./ServicesClient";
+
 type ServiceRow = {
   name: string;
   url: string;
@@ -7,51 +9,58 @@ type ServiceRow = {
 };
 
 type ServicesList = { services: ServiceRow[] };
+
 type ServiceStatus = {
   name: string;
+  url: string;
+  health_url: string;
   ok: boolean;
   status_code?: number | null;
   latency_ms?: number | null;
   error?: string | null;
+  checked_at: string;
 };
-type ServicesStatusList = { services: ServiceStatus[] };
+
+type ServiceSignal = {
+  errorStreak: number;
+  lastError?: string | null;
+  lastOkAt?: string | null;
+};
+
+type ServicesStatusMeta = {
+  lastRefreshAt?: string | null;
+  lastRefreshSource?: string | null;
+  refreshCount: number;
+  staleAfterMs: number;
+  stale: boolean;
+  serviceSignals: Record<string, ServiceSignal>;
+};
+
+type ServicesStatusList = {
+  services: ServiceStatus[];
+  meta: ServicesStatusMeta;
+};
 
 export default async function ServicesPage() {
   const serviceRes = await fetchEnvelope<ServicesList>("/api/services");
   const statusRes = await fetchEnvelope<ServicesStatusList>("/api/services/status");
 
-  const statusMap = new Map((statusRes.data?.services || []).map((row) => [row.name, row]));
-
   return (
-    <section>
-      <h2>Services</h2>
-      {!serviceRes.ok && <p className="error">{serviceRes.error?.message}</p>}
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>URL</th>
-            <th>Health Path</th>
-            <th>Status</th>
-            <th>Latency</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(serviceRes.data?.services || []).map((service) => {
-            const status = statusMap.get(service.name);
-            return (
-              <tr key={service.name}>
-                <td>{service.name}</td>
-                <td>{service.url}</td>
-                <td>{service.health.path}</td>
-                <td>{status?.ok ? "UP" : "DOWN"}</td>
-                <td>{status?.latency_ms ?? "-"} ms</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {!statusRes.ok && <p className="error">{statusRes.error?.message}</p>}
-    </section>
+    <div className="page-stack">
+      <header className="page-head">
+        <h2 className="page-title">Services</h2>
+        <p className="page-desc">Monitor list + live health check data from `/api/services` and `/api/services/status`.</p>
+      </header>
+
+      {!serviceRes.ok && <p className="error-text">{serviceRes.error?.message}</p>}
+      {!statusRes.ok && <p className="error-text">{statusRes.error?.message}</p>}
+
+      <ServicesClient
+        services={serviceRes.data?.services || []}
+        initialStatuses={statusRes.data?.services || []}
+        initialMeta={statusRes.data?.meta || null}
+        initialError={statusRes.ok ? "" : statusRes.error?.message || "failed loading service status"}
+      />
+    </div>
   );
 }

@@ -12,6 +12,8 @@ frontend/.env.local
 # Runtime artifacts
 *.log
 logs/
+!frontend/app/logs/
+!frontend/app/logs/**
 
 # OS / editors
 .DS_Store
