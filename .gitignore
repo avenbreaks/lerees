@@ -1,0 +1,23 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.turbo/
+frontend/.env.local
+
+# Runtime artifacts
+*.log
+logs/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Temp
+*.tmp
+*.swp
