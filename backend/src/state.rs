@@ -1,15 +1,18 @@
 use std::{collections::HashMap, sync::Arc};
 
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::RwLock;
 
-use crate::{agents::service_health::ServiceStatus, config::Config};
+use crate::{
+    agents::{logs::LogsHub, service_health::ServiceStatus},
+    config::Config,
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<Config>,
     pub http_client: reqwest::Client,
     pub service_cache: Arc<RwLock<HashMap<String, ServiceStatus>>>,
-    pub log_tx: broadcast::Sender<String>,
+    pub logs_hub: Arc<LogsHub>,
 }
 
 impl AppState {
@@ -18,13 +21,13 @@ impl AppState {
             .redirect(reqwest::redirect::Policy::limited(3))
             .build()?;
 
-        let (log_tx, _) = broadcast::channel(1024);
+        let cfg = Arc::new(cfg);
 
         Ok(Self {
-            cfg: Arc::new(cfg),
+            logs_hub: Arc::new(LogsHub::new(cfg.clone())),
+            cfg,
             http_client,
             service_cache: Arc::new(RwLock::new(HashMap::new())),
-            log_tx,
         })
     }
 }

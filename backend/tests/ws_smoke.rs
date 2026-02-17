@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use lerees::{
     api::router,
-    config::{Config, LogKind, LogSource},
+    config::{Config, LogKind, LogSource, SecurityConfig},
     state::AppState,
 };
 use tokio::net::TcpListener;
@@ -18,6 +18,10 @@ async fn ws_logs_subscribe_valid_source_receives_line_event() {
             command: Some("echo demo".to_string()),
             ..Default::default()
         }],
+        security: SecurityConfig {
+            command_allowlist: vec!["echo".to_string()],
+            ..Default::default()
+        },
         ..Default::default()
     };
 

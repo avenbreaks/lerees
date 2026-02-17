@@ -1,13 +1,27 @@
 use std::{
-    fs,
-    path::{Path, PathBuf},
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use serde::Serialize;
+use tokio::{
+    fs::File,
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncSeekExt, BufReader},
+    process::Command,
+    sync::{broadcast, Mutex},
+};
 
 use crate::{
     api::envelope::timestamp_now,
     config::{Config, LogKind, LogSource},
+    error::AppError,
+    security::{
+        command::parse_command,
+        mask::{collect_secret_values, Masker},
+    },
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -21,6 +35,62 @@ pub struct LogLineEvent {
     pub source: String,
     pub line: String,
     pub timestamp: String,
+}
+
+#[derive(Debug)]
+struct SourceRuntime {
+    tx: broadcast::Sender<LogLineEvent>,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Debug)]
+pub struct LogsHub {
+    cfg: Arc<Config>,
+    runtimes: Mutex<HashMap<String, SourceRuntime>>,
+}
+
+impl LogsHub {
+    pub fn new(cfg: Arc<Config>) -> Self {
+        Self {
+            cfg,
+            runtimes: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub async fn subscribe(
+        &self,
+        source_name: &str,
+    ) -> Result<broadcast::Receiver<LogLineEvent>, AppError> {
+        let mut runtimes = self.runtimes.lock().await;
+
+        if let Some(runtime) = runtimes.get(source_name) {
+            return Ok(runtime.tx.subscribe());
+        }
+
+        let source = find_source(&self.cfg, source_name)
+            .cloned()
+            .ok_or_else(|| AppError::bad_request("E_LOG_SOURCE_NOT_FOUND", "log source not found"))?;
+
+        let channel_size = source.max_lines.clamp(128, 4_096);
+        let (tx, _) = broadcast::channel(channel_size);
+
+        let cfg = self.cfg.clone();
+        let source_name_key = source.name.clone();
+        let tx_clone = tx.clone();
+        let task = tokio::spawn(async move {
+            run_source_stream(cfg, source, tx_clone).await;
+        });
+
+        runtimes.insert(
+            source_name_key,
+            SourceRuntime {
+                tx: tx.clone(),
+                _task: task,
+            },
+        );
+
+        Ok(tx.subscribe())
+    }
 }
 
 pub fn list_sources(cfg: &Config) -> Vec<LogSourceSummary> {
@@ -41,106 +111,444 @@ pub fn find_source<'a>(cfg: &'a Config, source_name: &str) -> Option<&'a LogSour
     cfg.logs.iter().find(|source| source.name == source_name)
 }
 
-pub fn preview_source_lines(cfg: &Config, source_name: &str) -> Vec<LogLineEvent> {
-    let Some(source) = find_source(cfg, source_name) else {
-        return vec![];
-    };
+async fn run_source_stream(cfg: Arc<Config>, source: LogSource, tx: broadcast::Sender<LogLineEvent>) {
+    loop {
+        let result = match source.kind {
+            LogKind::File => stream_file_source(cfg.clone(), source.clone(), tx.clone()).await,
+            LogKind::Docker => stream_docker_source(cfg.clone(), source.clone(), tx.clone()).await,
+            LogKind::Command => stream_command_source(cfg.clone(), source.clone(), tx.clone()).await,
+        };
 
-    match source.kind {
-        LogKind::File => preview_file_source(cfg, source),
-        LogKind::Docker => vec![LogLineEvent {
-            source: source.name.clone(),
-            line: format!(
-                "docker source '{}' configured for container '{}' (streaming preview)",
-                source.name,
-                source.container.clone().unwrap_or_default()
-            ),
-            timestamp: timestamp_now(),
-        }],
-        LogKind::Command => vec![LogLineEvent {
-            source: source.name.clone(),
-            line: format!(
-                "command source '{}' configured: {}",
-                source.name,
-                source.command.clone().unwrap_or_default()
-            ),
-            timestamp: timestamp_now(),
-        }],
-    }
-}
+        match result {
+            Ok(()) => {
+                if !source.follow && !matches!(source.kind, LogKind::File) {
+                    break;
+                }
+            }
+            Err(err) => {
+                emit_line(
+                    &tx,
+                    &source.name,
+                    format!("[{}] {}", err.code, err.message),
+                );
 
-fn preview_file_source(cfg: &Config, source: &LogSource) -> Vec<LogLineEvent> {
-    let Some(path_raw) = source.path.as_deref() else {
-        return vec![LogLineEvent {
-            source: source.name.clone(),
-            line: "file source path missing".to_string(),
-            timestamp: timestamp_now(),
-        }];
-    };
-
-    let project_root = cfg
-        .security
-        .project_root
-        .as_deref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let candidate = PathBuf::from(path_raw);
-
-    if !is_under_root(&project_root, &candidate) {
-        return vec![LogLineEvent {
-            source: source.name.clone(),
-            line: format!("file source denied by projectRoot boundary: {path_raw}"),
-            timestamp: timestamp_now(),
-        }];
-    }
-
-    let data = match fs::read_to_string(&candidate) {
-        Ok(contents) => contents,
-        Err(err) => {
-            return vec![LogLineEvent {
-                source: source.name.clone(),
-                line: format!("failed to read file log '{}': {err}", candidate.display()),
-                timestamp: timestamp_now(),
-            }]
+                // Misconfig/client errors should not retry forever.
+                if err.status.is_client_error() {
+                    break;
+                }
+            }
         }
-    };
 
-    let tail = source.tail.unwrap_or(source.max_lines).min(source.max_lines).max(1);
-    let lines = data
-        .lines()
-        .rev()
-        .take(tail)
-        .map(|line| LogLineEvent {
-            source: source.name.clone(),
-            line: line.to_string(),
-            timestamp: timestamp_now(),
-        })
-        .collect::<Vec<_>>();
-
-    if lines.is_empty() {
-        vec![LogLineEvent {
-            source: source.name.clone(),
-            line: "(no lines available)".to_string(),
-            timestamp: timestamp_now(),
-        }]
-    } else {
-        lines.into_iter().rev().collect()
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
-fn is_under_root(root: &Path, path: &Path) -> bool {
-    let Ok(root) = fs::canonicalize(root) else {
-        return true;
-    };
+async fn stream_file_source(
+    cfg: Arc<Config>,
+    source: LogSource,
+    tx: broadcast::Sender<LogLineEvent>,
+) -> Result<(), AppError> {
+    let path_raw = source
+        .path
+        .as_deref()
+        .ok_or_else(|| AppError::bad_request("E_LOG_SOURCE_PATH_REQUIRED", "file source path is required"))?;
 
-    let resolved = if path.is_absolute() {
-        fs::canonicalize(path)
+    let path = resolve_guarded_file_path(&cfg, path_raw)?;
+    let masker = Masker::from_patterns(&cfg.security.env_mask_patterns)?;
+    let secret_values = collect_secret_values(&masker);
+
+    let mut offset = 0u64;
+    let mut pending = String::new();
+    let mut limiter = RateWindow::new(source.rate_limit_per_sec);
+
+    loop {
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) => {
+                let len = meta.len();
+
+                if len < offset {
+                    offset = 0;
+                    pending.clear();
+                }
+
+                if len > offset {
+                    let mut file = File::open(&path).await.map_err(|e| {
+                        AppError::internal(
+                            "E_LOG_FILE_OPEN",
+                            format!("failed opening file log {}: {e}", path.display()),
+                        )
+                    })?;
+
+                    file.seek(std::io::SeekFrom::Start(offset)).await.map_err(|e| {
+                        AppError::internal(
+                            "E_LOG_FILE_SEEK",
+                            format!("failed seeking file log {}: {e}", path.display()),
+                        )
+                    })?;
+
+                    let mut buf = vec![0u8; 8_192];
+                    let read = file.read(&mut buf).await.map_err(|e| {
+                        AppError::internal(
+                            "E_LOG_FILE_READ",
+                            format!("failed reading file log {}: {e}", path.display()),
+                        )
+                    })?;
+
+                    if read > 0 {
+                        offset += read as u64;
+                        pending.push_str(String::from_utf8_lossy(&buf[..read]).as_ref());
+
+                        for line in drain_complete_lines(&mut pending) {
+                            if !limiter.allow() {
+                                continue;
+                            }
+
+                            let line = masker.redact_with_secret_values(&line, &secret_values);
+                            emit_line(&tx, &source.name, line);
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // File may not exist yet.
+            }
+            Err(err) => {
+                return Err(AppError::internal(
+                    "E_LOG_FILE_STAT",
+                    format!("failed stating file log {}: {err}", path.display()),
+                ))
+            }
+        }
+
+        if pending.len() > 8_192 && limiter.allow() {
+            let chunk = pending.split_off(0);
+            let line = masker.redact_with_secret_values(chunk.trim_end(), &secret_values);
+            if !line.is_empty() {
+                emit_line(&tx, &source.name, line);
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+async fn stream_docker_source(
+    cfg: Arc<Config>,
+    source: LogSource,
+    tx: broadcast::Sender<LogLineEvent>,
+) -> Result<(), AppError> {
+    let container = source.container.as_deref().ok_or_else(|| {
+        AppError::bad_request(
+            "E_LOG_SOURCE_CONTAINER_REQUIRED",
+            "docker source container is required",
+        )
+    })?;
+
+    ensure_binary_allowlisted("docker", &cfg.security.command_allowlist)?;
+
+    let mut command = Command::new("docker");
+    command.arg("logs");
+    if source.follow {
+        command.arg("--follow");
+    }
+    if let Some(tail) = source.tail {
+        command.arg("--tail").arg(tail.to_string());
+    }
+    command.arg(container);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = command.spawn().map_err(|e| {
+        AppError::internal(
+            "E_LOG_DOCKER_SPAWN",
+            format!("failed to spawn docker logs: {e}"),
+        )
+    })?;
+
+    stream_process_output(&cfg, &source, tx.clone(), &mut child).await?;
+
+    let status = child.wait().await.map_err(|e| {
+        AppError::internal(
+            "E_LOG_DOCKER_WAIT",
+            format!("failed waiting docker logs process: {e}"),
+        )
+    })?;
+
+    if !status.success() {
+        return Err(AppError::internal(
+            "E_LOG_DOCKER_EXIT",
+            format!("docker logs exited with status {status}"),
+        ));
+    }
+
+    Ok(())
+}
+
+async fn stream_command_source(
+    cfg: Arc<Config>,
+    source: LogSource,
+    tx: broadcast::Sender<LogLineEvent>,
+) -> Result<(), AppError> {
+    let command_raw = source.command.as_deref().ok_or_else(|| {
+        AppError::bad_request(
+            "E_LOG_SOURCE_COMMAND_REQUIRED",
+            "command source command is required",
+        )
+    })?;
+
+    let (bin, args) = parse_command(command_raw)?;
+    ensure_binary_allowlisted(&bin, &cfg.security.command_allowlist)?;
+
+    let mut child = Command::new(&bin)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            AppError::internal(
+                "E_LOG_COMMAND_SPAWN",
+                format!("failed to spawn command source: {e}"),
+            )
+        })?;
+
+    stream_process_output(&cfg, &source, tx.clone(), &mut child).await?;
+
+    let status = child.wait().await.map_err(|e| {
+        AppError::internal(
+            "E_LOG_COMMAND_WAIT",
+            format!("failed waiting command source process: {e}"),
+        )
+    })?;
+
+    if !status.success() {
+        return Err(AppError::internal(
+            "E_LOG_COMMAND_EXIT",
+            format!("command source exited with status {status}"),
+        ));
+    }
+
+    Ok(())
+}
+
+async fn stream_process_output(
+    cfg: &Config,
+    source: &LogSource,
+    tx: broadcast::Sender<LogLineEvent>,
+    child: &mut tokio::process::Child,
+) -> Result<(), AppError> {
+    let masker = Masker::from_patterns(&cfg.security.env_mask_patterns)?;
+    let secret_values = Arc::new(collect_secret_values(&masker));
+
+    let stdout = child.stdout.take().ok_or_else(|| {
+        AppError::internal("E_LOG_STDOUT_PIPE", "failed to open stdout pipe for log source")
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| {
+        AppError::internal("E_LOG_STDERR_PIPE", "failed to open stderr pipe for log source")
+    })?;
+
+    let source_name = source.name.clone();
+    let rate_limit = source.rate_limit_per_sec;
+
+    let stdout_task = tokio::spawn(stream_reader_lines(
+        stdout,
+        tx.clone(),
+        source_name.clone(),
+        masker.clone(),
+        secret_values.clone(),
+        rate_limit,
+    ));
+
+    let stderr_task = tokio::spawn(stream_reader_lines(
+        stderr,
+        tx,
+        source_name,
+        masker,
+        secret_values,
+        rate_limit,
+    ));
+
+    let stdout_result = stdout_task
+        .await
+        .map_err(|e| AppError::internal("E_LOG_STDOUT_JOIN", format!("stdout task join error: {e}")))?;
+    let stderr_result = stderr_task
+        .await
+        .map_err(|e| AppError::internal("E_LOG_STDERR_JOIN", format!("stderr task join error: {e}")))?;
+
+    stdout_result?;
+    stderr_result?;
+
+    Ok(())
+}
+
+async fn stream_reader_lines<R>(
+    reader: R,
+    tx: broadcast::Sender<LogLineEvent>,
+    source_name: String,
+    masker: Masker,
+    secret_values: Arc<Vec<String>>,
+    rate_limit: usize,
+) -> Result<(), AppError>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut lines = BufReader::new(reader).lines();
+    let mut limiter = RateWindow::new(rate_limit);
+
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|e| AppError::internal("E_LOG_STREAM_READ", format!("failed reading log stream: {e}")))?
+    {
+        if !limiter.allow() {
+            continue;
+        }
+
+        let redacted = masker.redact_with_secret_values(&line, secret_values.as_ref());
+        emit_line(&tx, &source_name, redacted);
+    }
+
+    Ok(())
+}
+
+fn ensure_binary_allowlisted(bin: &str, allowlist: &[String]) -> Result<(), AppError> {
+    if allowlist.iter().any(|allowed| allowed == bin) {
+        return Ok(());
+    }
+
+    Err(AppError::forbidden(
+        "E_CMD_DENIED",
+        format!("binary not allowed: {bin}"),
+    ))
+}
+
+fn emit_line(tx: &broadcast::Sender<LogLineEvent>, source: &str, line: String) {
+    let _ = tx.send(LogLineEvent {
+        source: source.to_string(),
+        line,
+        timestamp: timestamp_now(),
+    });
+}
+
+fn resolve_guarded_file_path(cfg: &Config, path_raw: &str) -> Result<PathBuf, AppError> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| AppError::internal("E_LOG_CWD", format!("failed reading current dir: {e}")))?;
+
+    let candidate = if Path::new(path_raw).is_absolute() {
+        PathBuf::from(path_raw)
     } else {
-        fs::canonicalize(root.join(path))
+        cwd.join(path_raw)
     };
 
-    match resolved {
-        Ok(candidate) => candidate.starts_with(root),
-        Err(_) => true,
+    if let Some(project_root) = cfg.security.project_root.as_deref() {
+        let root = if Path::new(project_root).is_absolute() {
+            PathBuf::from(project_root)
+        } else {
+            cwd.join(project_root)
+        };
+
+        if !normalize_path(&candidate).starts_with(normalize_path(&root)) {
+            return Err(AppError::forbidden(
+                "E_LOG_PROJECT_ROOT",
+                format!("file source denied by projectRoot boundary: {path_raw}"),
+            ));
+        }
+    }
+
+    Ok(candidate)
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+
+    normalized
+}
+
+fn drain_complete_lines(buffer: &mut String) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    loop {
+        let Some(index) = buffer.find('\n') else {
+            break;
+        };
+
+        let mut line = buffer.drain(..=index).collect::<String>();
+        while matches!(line.chars().last(), Some('\n' | '\r')) {
+            line.pop();
+        }
+
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+
+    lines
+}
+
+struct RateWindow {
+    limit: usize,
+    started: Instant,
+    emitted: usize,
+}
+
+impl RateWindow {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            started: Instant::now(),
+            emitted: 0,
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        if self.started.elapsed() >= Duration::from_secs(1) {
+            self.started = Instant::now();
+            self.emitted = 0;
+        }
+
+        if self.emitted >= self.limit {
+            return false;
+        }
+
+        self.emitted += 1;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{drain_complete_lines, normalize_path, RateWindow};
+
+    #[test]
+    fn normalize_path_handles_parent_segments() {
+        let normalized = normalize_path(&PathBuf::from("/tmp/root/../app/logs/./api.log"));
+        assert!(normalized.ends_with("/tmp/app/logs/api.log"));
+    }
+
+    #[test]
+    fn drain_complete_lines_keeps_partial_tail() {
+        let mut buffer = "first\nsecond\npartial".to_string();
+        let lines = drain_complete_lines(&mut buffer);
+
+        assert_eq!(lines, vec!["first", "second"]);
+        assert_eq!(buffer, "partial");
+    }
+
+    #[test]
+    fn rate_window_enforces_limit() {
+        let mut rate = RateWindow::new(2);
+        assert!(rate.allow());
+        assert!(rate.allow());
+        assert!(!rate.allow());
     }
 }

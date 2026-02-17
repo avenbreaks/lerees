@@ -7,10 +7,11 @@ use axum::{
     routing::get,
     Router,
 };
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::{sync::mpsc, task::JoinHandle};
 
-use crate::{agents::logs::preview_source_lines, state::AppState};
+use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/ws/logs", get(ws_logs))
@@ -39,63 +40,93 @@ struct ErrorPayload {
     message: String,
 }
 
-async fn handle_socket(state: AppState, mut socket: WebSocket) {
-    while let Some(message) = socket.next().await {
-        let Ok(Message::Text(text)) = message else {
+async fn handle_socket(state: AppState, socket: WebSocket) {
+    let (mut socket_tx, mut socket_rx) = socket.split();
+    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<String>();
+
+    let writer: JoinHandle<()> = tokio::spawn(async move {
+        while let Some(payload) = outgoing_rx.recv().await {
+            if socket_tx.send(Message::Text(payload.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut stream_task: Option<JoinHandle<()>> = None;
+
+    while let Some(frame) = socket_rx.next().await {
+        let Ok(frame) = frame else {
+            break;
+        };
+
+        let Message::Text(text) = frame else {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
             continue;
         };
 
         match parse_subscribe_message(&text) {
             Ok(sub) => {
                 if sub.message_type != "subscribe" {
-                    if send_error(
-                        &mut socket,
+                    let _ = outgoing_tx.send(error_event(
                         "E_WS_UNSUPPORTED_TYPE",
                         "unsupported message type (expected subscribe)",
-                    )
-                    .await
-                    .is_err()
-                    {
-                        break;
-                    }
+                    ));
                     continue;
                 }
 
-                let source_exists = state.cfg.logs.iter().any(|source| source.name == sub.source);
-                if !source_exists {
-                    if send_error(&mut socket, "E_LOG_SOURCE_NOT_FOUND", "log source not found")
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    continue;
+                if let Some(task) = stream_task.take() {
+                    task.abort();
                 }
 
-                let lines = preview_source_lines(&state.cfg, &sub.source);
-                for line in lines {
-                    let body = serde_json::json!({
-                        "event": "logs:line",
-                        "payload": line,
-                    });
-                    if socket.send(Message::Text(body.to_string().into())).await.is_err() {
-                        return;
+                match state.logs_hub.subscribe(&sub.source).await {
+                    Ok(mut receiver) => {
+                        let outgoing = outgoing_tx.clone();
+                        stream_task = Some(tokio::spawn(async move {
+                            loop {
+                                match receiver.recv().await {
+                                    Ok(event) => {
+                                        let message = serde_json::json!({
+                                            "event": "logs:line",
+                                            "payload": event,
+                                        })
+                                        .to_string();
+
+                                        if outgoing.send(message).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                        continue;
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                        break;
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                    Err(err) => {
+                        let _ = outgoing_tx.send(error_event(err.code, &err.message));
                     }
                 }
             }
             Err(_) => {
-                if send_error(&mut socket, "E_WS_BAD_PAYLOAD", "invalid websocket payload")
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
+                let _ = outgoing_tx.send(error_event("E_WS_BAD_PAYLOAD", "invalid websocket payload"));
             }
         }
     }
+
+    if let Some(task) = stream_task {
+        task.abort();
+    }
+
+    drop(outgoing_tx);
+    let _ = writer.await;
 }
 
-async fn send_error(socket: &mut WebSocket, code: &str, message: &str) -> Result<(), ()> {
+fn error_event(code: &str, message: &str) -> String {
     let payload = ServerMessage {
         event: "error".to_string(),
         payload: ErrorPayload {
@@ -104,12 +135,10 @@ async fn send_error(socket: &mut WebSocket, code: &str, message: &str) -> Result
         },
     };
 
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()).into(),
-        ))
-        .await
-        .map_err(|_| ())
+    serde_json::to_string(&payload).unwrap_or_else(|_| {
+        r#"{"event":"error","payload":{"code":"E_WS_SERIALIZE","message":"failed to serialize error"}}"#
+            .to_string()
+    })
 }
 
 fn parse_subscribe_message(raw: &str) -> Result<SubscribeMessage, serde_json::Error> {
