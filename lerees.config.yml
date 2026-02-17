@@ -1,0 +1,180 @@
+# lerees.config.yml
+# Konfigurasi utama lerees (local dev dashboard).
+# Fokus: LOCAL ONLY. Hindari memasukkan secrets sensitif secara plain di sini.
+
+project:
+  name: "my-app"
+  timezone: "Asia/Jakarta"
+
+# =========================
+# SERVICES (health checks)
+# =========================
+services:
+  - name: "api"
+    url: "http://localhost:3000"
+    health:
+      path: "/health"
+      intervalMs: 5000
+      timeoutMs: 1500
+
+  - name: "frontend"
+    url: "http://localhost:3000"
+    health:
+      path: "/"           # kalau tidak punya /health
+      intervalMs: 8000
+      timeoutMs: 1500
+
+  - name: "worker"
+    url: "http://localhost:4001"
+    health:
+      path: "/health"
+      intervalMs: 8000
+      timeoutMs: 1500
+
+# =========================
+# LOG SOURCES
+# type: file | docker | command
+# =========================
+logs:
+  # Tail file logs
+  - name: "api-file-log"
+    type: "file"
+    path: "./logs/api.log"
+    # optional:
+    maxLines: 500
+    rateLimitPerSec: 50
+
+  # Docker logs (pastikan container name sesuai)
+  - name: "api-docker-log"
+    type: "docker"
+    container: "myapp-api"
+    # optional:
+    tail: 200
+    follow: true
+    maxLines: 500
+    rateLimitPerSec: 50
+
+  # Command logs (gunakan untuk tool yang outputnya streaming)
+  # Catatan: command WAJIB lolos allowlist binary di bagian security.commandAllowlist
+  - name: "pnpm-dev-log"
+    type: "command"
+    command: "pnpm -C frontend dev"
+    maxLines: 300
+    rateLimitPerSec: 30
+
+# =========================
+# QUICK ACTIONS (safe commands)
+# =========================
+actions:
+  # Node/Prisma contoh
+  - id: "db-migrate"
+    label: "DB: Migrate"
+    command: "pnpm prisma migrate deploy"
+    confirm: true
+    timeoutMs: 60000
+
+  - id: "db-seed"
+    label: "DB: Seed"
+    command: "pnpm prisma db seed"
+    confirm: false
+    timeoutMs: 60000
+
+  # Docker compose contoh
+  - id: "docker-up"
+    label: "Docker: Up"
+    command: "docker compose up -d"
+    confirm: false
+    timeoutMs: 120000
+
+  - id: "docker-down"
+    label: "Docker: Down"
+    command: "docker compose down"
+    confirm: true
+    timeoutMs: 120000
+
+  # Go contoh
+  - id: "go-test"
+    label: "Go: Test"
+    command: "go test ./..."
+    confirm: false
+    timeoutMs: 120000
+
+  # Build frontend contoh
+  - id: "frontend-build"
+    label: "Frontend: Build"
+    command: "pnpm -C frontend build"
+    confirm: false
+    timeoutMs: 180000
+
+# =========================
+# ENV INSPECTOR
+# =========================
+env:
+  # Sumber env tambahan (opsional)
+  # - ".env"
+  # - ".env.local"
+  # - "backend/.env"
+  files:
+    - ".env"
+    - "frontend/.env.local"
+    - "backend/.env"
+
+  # Key yang ditampilkan (opsional). Jika kosong, tampilkan semua yang ada namun masked.
+  # includeKeys:
+  #   - "DATABASE_URL"
+  #   - "REDIS_URL"
+  #   - "NEXT_PUBLIC_API_BASE"
+
+  # Key yang DISEMBUNYIKAN total (meski masked) - opsional
+  # excludeKeys:
+  #   - "PRIVATE_KEY"
+
+# =========================
+# OPTIONAL: DB PING (fase lanjut / opsional MVP)
+# =========================
+db:
+  enabled: false
+  targets:
+    - name: "postgres"
+      type: "postgres"
+      urlEnvKey: "DATABASE_URL"
+      timeoutMs: 1500
+
+    - name: "redis"
+      type: "redis"
+      urlEnvKey: "REDIS_URL"
+      timeoutMs: 1500
+
+# =========================
+# SECURITY (Wajib)
+# =========================
+security:
+  # HANYA binary ini yang boleh dieksekusi untuk logs type=command & actions
+  # Tambahkan seperlunya (jangan kebanyakan).
+  commandAllowlist:
+    - "pnpm"
+    - "npm"
+    - "yarn"
+    - "bun"
+    - "docker"
+    - "go"
+    - "make"
+    - "cargo"     # kalau perlu actions untuk Rust
+
+  # Pattern untuk masking env. Regex (best effort).
+  envMaskPatterns:
+    - ".*_SECRET.*"
+    - ".*_TOKEN.*"
+    - ".*_KEY.*"
+    - "PASSWORD"
+    - "DATABASE_URL"   # sering mengandung password
+    - "REDIS_URL"
+
+  # Output limit untuk stdout/stderr ketika action dieksekusi
+  outputLimits:
+    maxBytes: 200000        # 200KB
+    maxLines: 2000
+
+  # Root folder boundary (opsional tapi disarankan)
+  # Jika diaktifkan, file logs hanya boleh berada di bawah folder ini.
+  projectRoot: "."
