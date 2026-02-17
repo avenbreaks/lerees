@@ -1,0 +1,97 @@
+project:
+  name: "{{PROJECT_NAME}}"
+  timezone: "Asia/Jakarta"
+
+services:
+  - name: "api"
+    url: "http://localhost:4000"
+    health:
+      path: "/health"
+      intervalMs: 5000
+      timeoutMs: 1500
+
+  - name: "next"
+    url: "http://localhost:3000"
+    health:
+      path: "/"
+      intervalMs: 8000
+      timeoutMs: 1500
+
+logs:
+  - name: "api-log"
+    type: "file"
+    path: "./logs/api.log"
+    maxLines: 500
+    rateLimitPerSec: 50
+
+  - name: "docker-api"
+    type: "docker"
+    container: "app-api"
+    tail: 200
+    follow: true
+    maxLines: 500
+    rateLimitPerSec: 50
+
+  - name: "next-dev"
+    type: "command"
+    command: "pnpm -C frontend dev"
+    maxLines: 300
+    rateLimitPerSec: 30
+
+actions:
+  - id: "docker-up"
+    label: "Docker: Up"
+    command: "docker compose up -d"
+    confirm: false
+    timeoutMs: 120000
+
+  - id: "docker-down"
+    label: "Docker: Down"
+    command: "docker compose down"
+    confirm: true
+    timeoutMs: 120000
+
+  - id: "prisma-migrate"
+    label: "Prisma: Migrate"
+    command: "pnpm prisma migrate deploy"
+    confirm: true
+    timeoutMs: 60000
+
+  - id: "prisma-seed"
+    label: "Prisma: Seed"
+    command: "pnpm prisma db seed"
+    confirm: false
+    timeoutMs: 60000
+
+env:
+  files:
+    - ".env"
+    - "frontend/.env.local"
+    - "backend/.env"
+
+db:
+  enabled: true
+  targets:
+    - name: "postgres"
+      type: "postgres"
+      urlEnvKey: "DATABASE_URL"
+      timeoutMs: 1500
+
+security:
+  commandAllowlist:
+    - "pnpm"
+    - "npm"
+    - "yarn"
+    - "bun"
+    - "docker"
+    - "make"
+  envMaskPatterns:
+    - ".*_SECRET.*"
+    - ".*_TOKEN.*"
+    - ".*_KEY.*"
+    - "PASSWORD"
+    - "DATABASE_URL"
+  outputLimits:
+    maxBytes: 200000
+    maxLines: 2000
+  projectRoot: "."

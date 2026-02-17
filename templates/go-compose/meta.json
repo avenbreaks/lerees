@@ -1,0 +1,7 @@
+{
+  "id": "go-compose",
+  "name": "Go + Compose",
+  "description": "Template local dev dashboard untuk stack Go API + Docker Compose.",
+  "tags": ["go", "docker", "compose"],
+  "recommended": true
+}

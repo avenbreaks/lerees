@@ -1,0 +1,7 @@
+{
+  "id": "node-prisma",
+  "name": "Node + Prisma",
+  "description": "Template local dev dashboard untuk stack Node/Next + Prisma + Docker.",
+  "tags": ["node", "nextjs", "prisma", "docker"],
+  "recommended": true
+}

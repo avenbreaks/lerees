@@ -1,0 +1,80 @@
+project:
+  name: "go-compose"
+  timezone: "Asia/Jakarta"
+
+services:
+  - name: "go-api"
+    url: "http://localhost:8080"
+    health:
+      path: "/healthz"
+      intervalMs: 5000
+      timeoutMs: 1500
+
+  - name: "swagger"
+    url: "http://localhost:8081"
+    health:
+      path: "/"
+      intervalMs: 10000
+      timeoutMs: 1500
+
+logs:
+  - name: "docker-go-api"
+    type: "docker"
+    container: "go-api"
+    tail: 200
+    follow: true
+    maxLines: 600
+    rateLimitPerSec: 80
+
+  - name: "go-dev"
+    type: "command"
+    command: "go run ./cmd/server"
+    maxLines: 300
+    rateLimitPerSec: 40
+
+actions:
+  - id: "go-test"
+    label: "Go: Test"
+    command: "go test ./..."
+    confirm: false
+    timeoutMs: 180000
+
+  - id: "go-fmt"
+    label: "Go: fmt"
+    command: "go fmt ./..."
+    confirm: false
+    timeoutMs: 60000
+
+  - id: "docker-up"
+    label: "Docker: Up"
+    command: "docker compose up -d"
+    confirm: false
+    timeoutMs: 120000
+
+  - id: "docker-down"
+    label: "Docker: Down"
+    command: "docker compose down"
+    confirm: true
+    timeoutMs: 120000
+
+env:
+  files:
+    - ".env"
+
+db:
+  enabled: false
+
+security:
+  commandAllowlist:
+    - "go"
+    - "docker"
+    - "make"
+  envMaskPatterns:
+    - ".*_SECRET.*"
+    - ".*_TOKEN.*"
+    - ".*_KEY.*"
+    - "PASSWORD"
+  outputLimits:
+    maxBytes: 200000
+    maxLines: 2000
+  projectRoot: "."
