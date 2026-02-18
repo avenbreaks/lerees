@@ -1,6 +1,11 @@
 # Rust
 /target/
+backend/target/
 **/*.rs.bk
+
+# Agent instructions (local only)
+AGENT.md
+AGENTS.md
 
 # Node / Next.js
 frontend/node_modules/
@@ -8,12 +13,23 @@ frontend/.next/
 frontend/out/
 frontend/.turbo/
 frontend/.env.local
+*.env
+*.env.*
+!*.env.example
 
 # Runtime artifacts
 *.log
 logs/
 !frontend/app/logs/
 !frontend/app/logs/**
+
+# Sensitive files
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+secrets/
 
 # OS / editors
 .DS_Store
