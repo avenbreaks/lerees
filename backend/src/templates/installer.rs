@@ -20,8 +20,12 @@ pub fn install_template(
     let template = find_template(&registry, template_id)
         .ok_or_else(|| anyhow::anyhow!("template not found: {template_id}"))?;
 
-    let raw_cfg = fs::read_to_string(&template.config_path)
-        .with_context(|| format!("failed reading template config: {}", template.config_path.display()))?;
+    let raw_cfg = fs::read_to_string(&template.config_path).with_context(|| {
+        format!(
+            "failed reading template config: {}",
+            template.config_path.display()
+        )
+    })?;
 
     let name = project_name
         .map(ToString::to_string)

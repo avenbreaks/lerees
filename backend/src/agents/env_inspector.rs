@@ -2,11 +2,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::Serialize;
 
-use crate::{
-    config::Config,
-    error::AppError,
-    security::mask::Masker,
-};
+use crate::{config::Config, error::AppError, security::mask::Masker};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvEntry {

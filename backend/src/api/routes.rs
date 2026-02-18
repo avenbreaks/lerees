@@ -25,7 +25,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/config", get(config_summary))
         .route("/api/services", get(services))
         .route("/api/services/status", get(services_status))
-        .route("/api/services/status/refresh", post(services_status_refresh))
+        .route(
+            "/api/services/status/refresh",
+            post(services_status_refresh),
+        )
         .route("/api/logs/sources", get(log_sources))
         .route("/api/env", get(env_list))
         .route("/api/actions", get(actions_list))
@@ -37,11 +40,15 @@ async fn ping() -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     ok(serde_json::json!({"pong": true}))
 }
 
-async fn config_summary(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
+async fn config_summary(
+    State(state): State<AppState>,
+) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     ok(sanitize_config(&state.cfg))
 }
 
-async fn services(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
+async fn services(
+    State(state): State<AppState>,
+) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     let services = state
         .cfg
         .services
@@ -62,7 +69,9 @@ async fn services(State(state): State<AppState>) -> Json<crate::api::envelope::E
     ok(serde_json::json!({"services": services}))
 }
 
-async fn services_status(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
+async fn services_status(
+    State(state): State<AppState>,
+) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     let snapshot = snapshot_service_statuses(&state).await;
     ok(serde_json::json!({
         "services": snapshot.services,
@@ -81,7 +90,9 @@ async fn services_status_refresh(
     }))
 }
 
-async fn log_sources(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
+async fn log_sources(
+    State(state): State<AppState>,
+) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     let sources = list_sources(&state.cfg);
     ok(serde_json::json!({ "sources": sources }))
 }
@@ -91,7 +102,9 @@ async fn env_list(State(state): State<AppState>) -> ApiResult {
     Ok(ok(serde_json::json!({ "env": envs })))
 }
 
-async fn actions_list(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
+async fn actions_list(
+    State(state): State<AppState>,
+) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     let actions = list_actions(&state.cfg);
     ok(serde_json::json!({ "actions": actions }))
 }
@@ -118,7 +131,9 @@ async fn action_run(
     })))
 }
 
-async fn db_status(State(state): State<AppState>) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
+async fn db_status(
+    State(state): State<AppState>,
+) -> Json<crate::api::envelope::Envelope<serde_json::Value>> {
     let status = check_db_status(&state.cfg).await;
     ok(serde_json::json!(status))
 }

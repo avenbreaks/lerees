@@ -127,7 +127,9 @@ impl LogsHub {
 
         let source = find_source(&self.cfg, source_name)
             .cloned()
-            .ok_or_else(|| AppError::bad_request("E_LOG_SOURCE_NOT_FOUND", "log source not found"))?;
+            .ok_or_else(|| {
+                AppError::bad_request("E_LOG_SOURCE_NOT_FOUND", "log source not found")
+            })?;
 
         let channel_size = source.max_lines.clamp(128, 4_096);
         let (tx, _) = broadcast::channel(channel_size);
@@ -200,7 +202,9 @@ async fn run_source_stream(
         }
 
         let result = match source.kind {
-            LogKind::File => stream_file_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await,
+            LogKind::File => {
+                stream_file_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await
+            }
             LogKind::Docker => {
                 stream_docker_source(cfg.clone(), source.clone(), tx.clone(), ring.clone()).await
             }
@@ -240,10 +244,9 @@ async fn stream_file_source(
     tx: broadcast::Sender<LogLineEvent>,
     ring: Arc<Mutex<SourceRingBuffer>>,
 ) -> Result<(), AppError> {
-    let path_raw = source
-        .path
-        .as_deref()
-        .ok_or_else(|| AppError::bad_request("E_LOG_SOURCE_PATH_REQUIRED", "file source path is required"))?;
+    let path_raw = source.path.as_deref().ok_or_else(|| {
+        AppError::bad_request("E_LOG_SOURCE_PATH_REQUIRED", "file source path is required")
+    })?;
 
     let path = resolve_guarded_file_path(&cfg, path_raw)?;
     let masker = Masker::from_patterns(&cfg.security.env_mask_patterns)?;
@@ -276,12 +279,14 @@ async fn stream_file_source(
                         )
                     })?;
 
-                    file.seek(std::io::SeekFrom::Start(offset)).await.map_err(|e| {
-                        AppError::internal(
-                            "E_LOG_FILE_SEEK",
-                            format!("failed seeking file log {}: {e}", path.display()),
-                        )
-                    })?;
+                    file.seek(std::io::SeekFrom::Start(offset))
+                        .await
+                        .map_err(|e| {
+                            AppError::internal(
+                                "E_LOG_FILE_SEEK",
+                                format!("failed seeking file log {}: {e}", path.display()),
+                            )
+                        })?;
 
                     let mut buf = vec![0u8; 8_192];
                     let read = file.read(&mut buf).await.map_err(|e| {
@@ -425,10 +430,16 @@ async fn stream_process_output(
     let secret_values = Arc::new(collect_secret_values(&masker));
 
     let stdout = child.stdout.take().ok_or_else(|| {
-        AppError::internal("E_LOG_STDOUT_PIPE", "failed to open stdout pipe for log source")
+        AppError::internal(
+            "E_LOG_STDOUT_PIPE",
+            "failed to open stdout pipe for log source",
+        )
     })?;
     let stderr = child.stderr.take().ok_or_else(|| {
-        AppError::internal("E_LOG_STDERR_PIPE", "failed to open stderr pipe for log source")
+        AppError::internal(
+            "E_LOG_STDERR_PIPE",
+            "failed to open stderr pipe for log source",
+        )
     })?;
 
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
@@ -492,17 +503,21 @@ async fn stream_process_output(
     Ok(())
 }
 
-async fn read_pipe_lines<R>(reader: R, line_tx: mpsc::UnboundedSender<String>) -> Result<(), AppError>
+async fn read_pipe_lines<R>(
+    reader: R,
+    line_tx: mpsc::UnboundedSender<String>,
+) -> Result<(), AppError>
 where
     R: AsyncRead + Unpin,
 {
     let mut lines = BufReader::new(reader).lines();
 
-    while let Some(line) = lines
-        .next_line()
-        .await
-        .map_err(|e| AppError::internal("E_LOG_STREAM_READ", format!("failed reading log stream: {e}")))?
-    {
+    while let Some(line) = lines.next_line().await.map_err(|e| {
+        AppError::internal(
+            "E_LOG_STREAM_READ",
+            format!("failed reading log stream: {e}"),
+        )
+    })? {
         if line_tx.send(line).is_err() {
             break;
         }
@@ -657,7 +672,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        drain_complete_lines, normalize_path, should_stop_for_idle, LogLineEvent, RateWindow, SourceRingBuffer,
+        drain_complete_lines, normalize_path, should_stop_for_idle, LogLineEvent, RateWindow,
+        SourceRingBuffer,
     };
 
     #[test]

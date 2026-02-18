@@ -147,13 +147,8 @@ async fn check_redis_target(url: &str, timeout_ms: u64) -> Result<(), String> {
         }
     }
 
-    let ping_reply = send_redis_command(
-        &mut reader,
-        &mut write_half,
-        &["PING".to_string()],
-        timeout,
-    )
-    .await?;
+    let ping_reply =
+        send_redis_command(&mut reader, &mut write_half, &["PING".to_string()], timeout).await?;
 
     evaluate_redis_ping_reply(&ping_reply)
 }

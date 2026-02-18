@@ -2,6 +2,10 @@
 
 import { useMemo, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { apiBase } from "@/lib/api";
 
 type ServiceRow = {
@@ -108,21 +112,27 @@ export default function ServicesClient({ services, initialStatuses, initialMeta,
   return (
     <>
       <section className="card-grid">
-        <article className="card">
-          <p className="metric-label">Healthy</p>
-          <p className="metric-value">{healthyCount}</p>
-          <p className="metric-foot">from live snapshot</p>
-        </article>
-        <article className="card">
-          <p className="metric-label">Failing</p>
-          <p className="metric-value">{failingCount}</p>
-          <p className="metric-foot">needs attention</p>
-        </article>
-        <article className="card">
-          <p className="metric-label">Last Refresh</p>
-          <p className="metric-value">{formatTimestamp(meta?.lastRefreshAt)}</p>
-          <p className="metric-foot">source: {meta?.lastRefreshSource || "-"}</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Healthy</p>
+            <p className="metric-value">{healthyCount}</p>
+            <p className="metric-foot">from live snapshot</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Failing</p>
+            <p className="metric-value">{failingCount}</p>
+            <p className="metric-foot">needs attention</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Last Refresh</p>
+            <p className="metric-value">{formatTimestamp(meta?.lastRefreshAt)}</p>
+            <p className="metric-foot">source: {meta?.lastRefreshSource || "-"}</p>
+          </CardContent>
+        </Card>
       </section>
 
       <section className="section">
@@ -135,49 +145,49 @@ export default function ServicesClient({ services, initialStatuses, initialMeta,
             </p>
           </div>
           <div className="section-actions">
-            <button className="button-ghost" type="button" onClick={refresh} disabled={refreshing}>
+            <Button variant="outline" onClick={refresh} disabled={refreshing}>
               {refreshing ? "Refreshing..." : "Refresh status"}
-            </button>
+            </Button>
           </div>
         </div>
 
         {error && <p className="error-text">{error}</p>}
 
         <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Status</th>
-                <th>Name</th>
-                <th>URL</th>
-                <th>Health</th>
-                <th>Code</th>
-                <th>Latency</th>
-                <th>Error Streak</th>
-                <th>Checked</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Status</TableHead>
+                <TableHead>Name</TableHead>
+                <TableHead>URL</TableHead>
+                <TableHead>Health</TableHead>
+                <TableHead>Code</TableHead>
+                <TableHead>Latency</TableHead>
+                <TableHead>Error Streak</TableHead>
+                <TableHead>Checked</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {services.map((service) => {
                 const status = statusMap.get(service.name);
                 const signal = meta?.serviceSignals?.[service.name];
                 return (
-                  <tr key={service.name}>
-                    <td>
-                      <span className={status?.ok ? "dot ok" : "dot bad"} />
-                    </td>
-                    <td className="mono">{service.name}</td>
-                    <td className="mono">{service.url}</td>
-                    <td className="mono">{service.health.path}</td>
-                    <td>{status?.status_code ?? "-"}</td>
-                    <td>{toLatencyLabel(status?.latency_ms)}</td>
-                    <td>{signal?.errorStreak ?? 0}</td>
-                    <td>{formatTimestamp(status?.checked_at)}</td>
-                  </tr>
+                  <TableRow key={service.name}>
+                    <TableCell>
+                      <Badge variant={status?.ok ? "success" : "destructive"}>{status?.ok ? "up" : "down"}</Badge>
+                    </TableCell>
+                    <TableCell className="mono">{service.name}</TableCell>
+                    <TableCell className="mono">{service.url}</TableCell>
+                    <TableCell className="mono">{service.health.path}</TableCell>
+                    <TableCell>{status?.status_code ?? "-"}</TableCell>
+                    <TableCell>{toLatencyLabel(status?.latency_ms)}</TableCell>
+                    <TableCell>{signal?.errorStreak ?? 0}</TableCell>
+                    <TableCell>{formatTimestamp(status?.checked_at)}</TableCell>
+                  </TableRow>
                 );
               })}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       </section>
     </>

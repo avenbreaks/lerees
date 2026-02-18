@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { apiBase } from "@/lib/api";
 
 type ActionSummary = {
@@ -68,14 +70,16 @@ export default function ActionsClient({ actions }: Props) {
               <p className="section-sub mono">action/{action.id}</p>
             </div>
             <div className="actions-row">
-              <span className="tag mono">timeout {action.timeoutMs}ms</span>
-              {action.confirm && <span className="status-chip chip-warn">confirm required</span>}
+              <Badge className="mono" variant="outline">
+                timeout {action.timeoutMs}ms
+              </Badge>
+              {action.confirm && <Badge variant="warning">confirm required</Badge>}
             </div>
           </div>
 
-          <button className="button-ghost" onClick={() => runAction(action)} disabled={running === action.id} type="button">
+          <Button variant="outline" onClick={() => runAction(action)} disabled={running === action.id}>
             {running === action.id ? "Running..." : "Run action"}
-          </button>
+          </Button>
 
           {outputs[action.id] && <pre className="console">{outputs[action.id]}</pre>}
         </section>

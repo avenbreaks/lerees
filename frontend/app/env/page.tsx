@@ -1,3 +1,4 @@
+import { Card, CardContent } from "@/components/ui/card";
 import { fetchEnvelope } from "@/lib/api";
 
 import EnvClient from "./EnvClient";
@@ -18,16 +19,20 @@ export default async function EnvPage() {
       </header>
 
       <section className="card-grid">
-        <article className="card">
-          <p className="metric-label">Total Keys</p>
-          <p className="metric-value">{entries.length}</p>
-          <p className="metric-foot">loaded from backend</p>
-        </article>
-        <article className="card">
-          <p className="metric-label">Masked Values</p>
-          <p className="metric-value">{masked}</p>
-          <p className="metric-foot">matched by mask patterns</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Total Keys</p>
+            <p className="metric-value">{entries.length}</p>
+            <p className="metric-foot">loaded from backend</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Masked Values</p>
+            <p className="metric-value">{masked}</p>
+            <p className="metric-foot">matched by mask patterns</p>
+          </CardContent>
+        </Card>
       </section>
 
       {!envRes.ok && <p className="error-text">{envRes.error?.message}</p>}

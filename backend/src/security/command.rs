@@ -24,7 +24,10 @@ pub fn parse_command(cmd: &str) -> Result<(String, Vec<String>), AppError> {
         .map_err(|e| AppError::bad_request("E_CMD_PARSE", format!("invalid command: {e}")))?;
 
     if parts.is_empty() {
-        return Err(AppError::bad_request("E_CMD_EMPTY", "command cannot be empty"));
+        return Err(AppError::bad_request(
+            "E_CMD_EMPTY",
+            "command cannot be empty",
+        ));
     }
 
     Ok((parts[0].clone(), parts[1..].to_vec()))
@@ -77,7 +80,9 @@ pub async fn run_allowlisted(
     let wait = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait_with_output())
         .await
         .map_err(|_| AppError::bad_request("E_CMD_TIMEOUT", "command execution timed out"))?
-        .map_err(|e| AppError::internal("E_CMD_WAIT", format!("failed while waiting command: {e}")))?;
+        .map_err(|e| {
+            AppError::internal("E_CMD_WAIT", format!("failed while waiting command: {e}"))
+        })?;
 
     let masker = Masker::from_patterns(env_mask_patterns)?;
     let secret_values = collect_secret_values(&masker);
@@ -85,8 +90,14 @@ pub async fn run_allowlisted(
     let stdout_raw = String::from_utf8_lossy(&wait.stdout).to_string();
     let stderr_raw = String::from_utf8_lossy(&wait.stderr).to_string();
 
-    let stdout = limit_output(masker.redact_with_secret_values(&stdout_raw, &secret_values), output_limits);
-    let stderr = limit_output(masker.redact_with_secret_values(&stderr_raw, &secret_values), output_limits);
+    let stdout = limit_output(
+        masker.redact_with_secret_values(&stdout_raw, &secret_values),
+        output_limits,
+    );
+    let stderr = limit_output(
+        masker.redact_with_secret_values(&stderr_raw, &secret_values),
+        output_limits,
+    );
 
     Ok(CommandRunResult {
         exit_code: wait.status.code().unwrap_or(-1),

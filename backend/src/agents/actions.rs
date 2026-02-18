@@ -31,7 +31,11 @@ pub fn find_action<'a>(cfg: &'a Config, id: &str) -> Option<&'a Action> {
     cfg.actions.iter().find(|action| action.id == id)
 }
 
-pub async fn run_action(cfg: &Config, action_id: &str, confirmed: bool) -> Result<CommandRunResult, AppError> {
+pub async fn run_action(
+    cfg: &Config,
+    action_id: &str,
+    confirmed: bool,
+) -> Result<CommandRunResult, AppError> {
     let action = find_action(cfg, action_id)
         .ok_or_else(|| AppError::bad_request("E_ACTION_NOT_FOUND", "action not found"))?;
 

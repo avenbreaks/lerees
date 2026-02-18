@@ -66,12 +66,24 @@ pub fn validate(cfg: &Config) -> Result<()> {
                 }
             }
             LogKind::Docker => {
-                if source.container.as_deref().unwrap_or_default().trim().is_empty() {
+                if source
+                    .container
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+                {
                     bail!("log source docker.container required: {}", source.name)
                 }
             }
             LogKind::Command => {
-                if source.command.as_deref().unwrap_or_default().trim().is_empty() {
+                if source
+                    .command
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+                {
                     bail!("log source command.command required: {}", source.name)
                 }
             }
@@ -83,11 +95,15 @@ pub fn validate(cfg: &Config) -> Result<()> {
     }
 
     for pattern in &cfg.security.env_mask_patterns {
-        Regex::new(pattern).map_err(|e| anyhow::anyhow!("invalid env mask regex {pattern}: {e}"))?;
+        Regex::new(pattern)
+            .map_err(|e| anyhow::anyhow!("invalid env mask regex {pattern}: {e}"))?;
     }
 
     let requires_command_runner = !cfg.actions.is_empty()
-        || cfg.logs.iter().any(|source| matches!(source.kind, LogKind::Command));
+        || cfg
+            .logs
+            .iter()
+            .any(|source| matches!(source.kind, LogKind::Command));
     if requires_command_runner && cfg.security.command_allowlist.is_empty() {
         bail!("security.commandAllowlist must not be empty when actions or command logs exist")
     }

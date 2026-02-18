@@ -2,6 +2,9 @@
 
 import { useMemo, useState } from "react";
 
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
 type EnvEntry = { key: string; value: string };
 
 type Props = {
@@ -30,8 +33,7 @@ export default function EnvClient({ entries }: Props) {
 
         <label className="field" htmlFor="env-filter">
           <span>Filter key</span>
-          <input
-            className="input"
+          <Input
             id="env-filter"
             type="search"
             placeholder="DATABASE, TOKEN, API..."
@@ -42,29 +44,29 @@ export default function EnvClient({ entries }: Props) {
       </div>
 
       <div className="table-wrap">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Key</th>
-              <th>Value</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Key</TableHead>
+              <TableHead>Value</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {filteredEntries.length === 0 && (
-              <tr>
-                <td className="muted" colSpan={2}>
+              <TableRow>
+                <TableCell className="muted" colSpan={2}>
                   No env entry matches that filter.
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             )}
             {filteredEntries.map((entry) => (
-              <tr key={entry.key}>
-                <td className="mono">{entry.key}</td>
-                <td className="mono">{entry.value}</td>
-              </tr>
+              <TableRow key={entry.key}>
+                <TableCell className="mono">{entry.key}</TableCell>
+                <TableCell className="mono">{entry.value}</TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     </section>
   );

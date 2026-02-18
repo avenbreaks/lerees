@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
 const items = [
   { href: "/", label: "Dashboard" },
   { href: "/services", label: "Services" },
@@ -27,7 +30,12 @@ export default function MainNav() {
       {items.map((item) => {
         const active = isActive(pathname, item.href);
         return (
-          <Link key={item.href} href={item.href} className={`nav-item ${active ? "nav-active" : ""}`}>
+          <Link
+            key={item.href}
+            href={item.href}
+            aria-current={active ? "page" : undefined}
+            className={cn(buttonVariants({ variant: active ? "secondary" : "ghost", size: "sm" }), "main-nav-link")}
+          >
             {item.label}
           </Link>
         );

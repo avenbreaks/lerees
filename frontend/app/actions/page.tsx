@@ -1,5 +1,7 @@
-import ActionsClient from "./ActionsClient";
+import { Card, CardContent } from "@/components/ui/card";
 import { fetchEnvelope } from "@/lib/api";
+
+import ActionsClient from "./ActionsClient";
 
 type ActionSummary = {
   id: string;
@@ -25,16 +27,20 @@ export default async function ActionsPage() {
       </header>
 
       <section className="card-grid">
-        <article className="card">
-          <p className="metric-label">Total Actions</p>
-          <p className="metric-value">{actions.length}</p>
-          <p className="metric-foot">loaded from backend config</p>
-        </article>
-        <article className="card">
-          <p className="metric-label">Confirm Required</p>
-          <p className="metric-value">{requiresConfirm}</p>
-          <p className="metric-foot">dangerous actions</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Total Actions</p>
+            <p className="metric-value">{actions.length}</p>
+            <p className="metric-foot">loaded from backend config</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Confirm Required</p>
+            <p className="metric-value">{requiresConfirm}</p>
+            <p className="metric-foot">dangerous actions</p>
+          </CardContent>
+        </Card>
       </section>
 
       {!actionsRes.ok && <p className="error-text">{actionsRes.error?.message}</p>}

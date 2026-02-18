@@ -2,6 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
 type LogSource = { name: string; kind: string };
 
 type ServerEvent = {
@@ -161,9 +166,8 @@ export default function LogsPage() {
         <div className="actions-row">
           <label className="field" htmlFor="source">
             <span>Source</span>
-            <select
+            <Select
               id="source"
-              className="select"
               value={selectedSource}
               onChange={(event) => setSelectedSource(event.target.value)}
               disabled={sources.length === 0}
@@ -173,49 +177,49 @@ export default function LogsPage() {
                   {source.name} ({source.kind})
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
-          <span className={`status-chip ${connection === "live" ? "chip-ok" : connection === "connecting" ? "chip-warn" : "chip-bad"}`}>
+          <Badge variant={connection === "live" ? "success" : connection === "connecting" ? "warning" : "destructive"}>
             {connectionLabel}
-          </span>
-          <button className="button-ghost" type="button" onClick={() => setLines([])}>
+          </Badge>
+          <Button variant="outline" onClick={() => setLines([])}>
             Clear stream
-          </button>
+          </Button>
         </div>
         {error && <p className="error-text">{error}</p>}
       </header>
 
       <section className="section">
         <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Source</th>
-                <th>Line</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Timestamp</TableHead>
+                <TableHead>Source</TableHead>
+                <TableHead>Line</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {lines.length === 0 && (
-                <tr>
-                  <td className="muted" colSpan={3}>
+                <TableRow>
+                  <TableCell className="muted" colSpan={3}>
                     No logs yet. Keep this page open and trigger activity from your service.
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               )}
               {lines.map((entry) => (
-                <tr key={entry.id}>
-                  <td className="mono">{entry.timestamp}</td>
-                  <td>
-                    <span className="tag">{entry.source}</span>
-                  </td>
-                  <td>
+                <TableRow key={entry.id}>
+                  <TableCell className="mono">{entry.timestamp}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline">{entry.source}</Badge>
+                  </TableCell>
+                  <TableCell>
                     <code className="line-break">{entry.line}</code>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       </section>
     </div>

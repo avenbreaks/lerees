@@ -1,9 +1,16 @@
-use std::{collections::BTreeMap, time::{Duration, Instant}};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use futures::future::join_all;
 use serde::Serialize;
 
-use crate::{api::envelope::timestamp_now, config::Service, state::{AppState, ServiceHealthSignal}};
+use crate::{
+    api::envelope::timestamp_now,
+    config::Service,
+    state::{AppState, ServiceHealthSignal},
+};
 
 const MAX_BACKOFF_MULTIPLIER: u64 = 8;
 const MAX_POLL_DELAY_MS: u64 = 60_000;
@@ -74,16 +81,24 @@ pub fn start_background_pollers(state: AppState) {
         tokio::spawn(async move {
             loop {
                 let status = check_one(state.http_client.clone(), service.clone()).await;
-                let streak = apply_partial_service_status(&state, status, RefreshSource::Background).await;
+                let streak =
+                    apply_partial_service_status(&state, status, RefreshSource::Background).await;
 
-                let delay = compute_poll_delay_ms(service.health.interval_ms.max(500), streak, &service.name);
+                let delay = compute_poll_delay_ms(
+                    service.health.interval_ms.max(500),
+                    streak,
+                    &service.name,
+                );
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
         });
     }
 }
 
-pub async fn refresh_service_statuses(state: &AppState, source: RefreshSource) -> Vec<ServiceStatus> {
+pub async fn refresh_service_statuses(
+    state: &AppState,
+    source: RefreshSource,
+) -> Vec<ServiceStatus> {
     let checks = state
         .cfg
         .services
@@ -165,7 +180,11 @@ pub async fn snapshot_service_statuses(state: &AppState) -> ServiceStatusSnapsho
     }
 }
 
-async fn apply_partial_service_status(state: &AppState, status: ServiceStatus, source: RefreshSource) -> u64 {
+async fn apply_partial_service_status(
+    state: &AppState,
+    status: ServiceStatus,
+    source: RefreshSource,
+) -> u64 {
     {
         let mut cache = state.service_cache.write().await;
         cache.insert(status.name.clone(), status.clone());
@@ -181,7 +200,10 @@ async fn apply_partial_service_status(state: &AppState, status: ServiceStatus, s
     streak
 }
 
-fn update_signal(signals: &mut std::collections::HashMap<String, ServiceHealthSignal>, status: &ServiceStatus) -> u64 {
+fn update_signal(
+    signals: &mut std::collections::HashMap<String, ServiceHealthSignal>,
+    status: &ServiceStatus,
+) -> u64 {
     let signal = signals
         .entry(status.name.clone())
         .or_insert_with(ServiceHealthSignal::default);
@@ -206,9 +228,9 @@ fn compute_poll_delay_ms(base_interval_ms: u64, error_streak: u64, service_name:
     };
 
     let jitter_ceiling = (base_interval_ms / 5).max(50);
-    let jitter_seed = service_name
-        .bytes()
-        .fold(0u64, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u64));
+    let jitter_seed = service_name.bytes().fold(0u64, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u64)
+    });
     let jitter_ms = jitter_seed % jitter_ceiling;
 
     base_interval_ms

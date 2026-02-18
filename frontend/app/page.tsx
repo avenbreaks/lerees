@@ -1,6 +1,11 @@
 import Link from "next/link";
 
+import { Badge, badgeVariants } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchEnvelope } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 type PingData = { pong: boolean };
 
@@ -156,58 +161,72 @@ export default async function HomePage() {
           Full backend integration summary for lerees. Semua panel di bawah ditenagai endpoint API aktual.
         </p>
         <div className="actions-row">
-          <span className="status-chip chip-muted">timezone: {config.data?.project.timezone || "-"}</span>
-          <span className={ping.ok && ping.data?.pong ? "status-chip chip-ok" : "status-chip chip-bad"}>
+          <Badge variant="muted">timezone: {config.data?.project.timezone || "-"}</Badge>
+          <Badge variant={ping.ok && ping.data?.pong ? "success" : "destructive"}>
             backend {ping.ok && ping.data?.pong ? "online" : "offline"}
-          </span>
-          {servicesMeta?.stale ? <span className="status-chip chip-warn">service cache stale</span> : null}
+          </Badge>
+          {servicesMeta?.stale ? <Badge variant="warning">service cache stale</Badge> : null}
         </div>
       </header>
 
       <section className="card-grid">
-        <article className="card">
-          <p className="metric-label">Services</p>
-          <p className="metric-value">
-            {healthyServices}/{totalServices || 0}
-          </p>
-          <p className="metric-foot">healthy monitors</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Services</p>
+            <p className="metric-value">
+              {healthyServices}/{totalServices || 0}
+            </p>
+            <p className="metric-foot">healthy monitors</p>
+          </CardContent>
+        </Card>
 
-        <article className="card">
-          <p className="metric-label">Failing</p>
-          <p className="metric-value">{failingServices}</p>
-          <p className="metric-foot">services with failed checks</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Failing</p>
+            <p className="metric-value">{failingServices}</p>
+            <p className="metric-foot">services with failed checks</p>
+          </CardContent>
+        </Card>
 
-        <article className="card">
-          <p className="metric-label">Avg Latency</p>
-          <p className="metric-value">{latencyLabel(avgLatency)}</p>
-          <p className="metric-foot">across service checks</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Avg Latency</p>
+            <p className="metric-value">{latencyLabel(avgLatency)}</p>
+            <p className="metric-foot">across service checks</p>
+          </CardContent>
+        </Card>
 
-        <article className="card">
-          <p className="metric-label">Log Sources</p>
-          <p className="metric-value">{logs.data?.sources?.length || 0}</p>
-          <p className="metric-foot">{configuredLogs.length} configured in /api/config</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Log Sources</p>
+            <p className="metric-value">{logs.data?.sources?.length || 0}</p>
+            <p className="metric-foot">{configuredLogs.length} configured in /api/config</p>
+          </CardContent>
+        </Card>
 
-        <article className="card">
-          <p className="metric-label">Actions</p>
-          <p className="metric-value">{actionList.length}</p>
-          <p className="metric-foot">{requiresConfirm} requiring confirmation</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Actions</p>
+            <p className="metric-value">{actionList.length}</p>
+            <p className="metric-foot">{requiresConfirm} requiring confirmation</p>
+          </CardContent>
+        </Card>
 
-        <article className="card">
-          <p className="metric-label">Env Keys</p>
-          <p className="metric-value">{envEntries.length}</p>
-          <p className="metric-foot">{maskedEnvCount} masked values</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">Env Keys</p>
+            <p className="metric-value">{envEntries.length}</p>
+            <p className="metric-foot">{maskedEnvCount} masked values</p>
+          </CardContent>
+        </Card>
 
-        <article className="card">
-          <p className="metric-label">DB Targets</p>
-          <p className="metric-value">{db.data?.enabled ? `${dbHealthyCount}/${dbTargetCount}` : "disabled"}</p>
-          <p className="metric-foot">healthy database targets</p>
-        </article>
+        <Card>
+          <CardContent>
+            <p className="metric-label">DB Targets</p>
+            <p className="metric-value">{db.data?.enabled ? `${dbHealthyCount}/${dbTargetCount}` : "disabled"}</p>
+            <p className="metric-foot">healthy database targets</p>
+          </CardContent>
+        </Card>
       </section>
 
       <section className="section">
@@ -220,7 +239,7 @@ export default async function HomePage() {
             </p>
           </div>
           <div className="section-actions">
-            <Link href="/services" className="button-ghost">
+            <Link href="/services" className={buttonVariants({ variant: "outline", size: "sm" })}>
               Open services
             </Link>
           </div>
@@ -248,9 +267,9 @@ export default async function HomePage() {
                   <p className="mono">{item.label}</p>
                   <p className="muted">{formatTimestamp(item.res.timestamp)}</p>
                 </div>
-                <span className={item.res.ok ? "status-chip chip-ok" : "status-chip chip-bad"}>
+                <Badge variant={item.res.ok ? "success" : "destructive"}>
                   {item.res.ok ? "ok" : item.res.error?.code || "error"}
-                </span>
+                </Badge>
               </li>
             ))}
           </ul>
@@ -273,10 +292,8 @@ export default async function HomePage() {
                     <p className="muted mono">{target.type}</p>
                   </div>
                   <div className="actions-row">
-                    <span className={target.ok ? "status-chip chip-ok" : "status-chip chip-bad"}>
-                      {target.ok ? "ok" : "failed"}
-                    </span>
-                    <span className="status-chip chip-muted">{latencyLabel(target.latency_ms)}</span>
+                    <Badge variant={target.ok ? "success" : "destructive"}>{target.ok ? "ok" : "failed"}</Badge>
+                    <Badge variant="muted">{latencyLabel(target.latency_ms)}</Badge>
                   </div>
                 </li>
               ))}
@@ -293,41 +310,41 @@ export default async function HomePage() {
             <h3 className="section-title">Services Snapshot</h3>
             <p className="section-sub">Source: `/api/services/status`</p>
           </div>
-          <span className={failingServices > 0 ? "status-chip chip-bad" : "status-chip chip-ok"}>
+          <Badge variant={failingServices > 0 ? "destructive" : "success"}>
             {failingServices > 0 ? `${failingServices} failing` : "all healthy"}
-          </span>
+          </Badge>
         </div>
 
         {statuses.ok ? (
           <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Status</th>
-                  <th>Name</th>
-                  <th>Health URL</th>
-                  <th>Code</th>
-                  <th>Latency</th>
-                  <th>Checked</th>
-                  <th>Error</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Health URL</TableHead>
+                  <TableHead>Code</TableHead>
+                  <TableHead>Latency</TableHead>
+                  <TableHead>Checked</TableHead>
+                  <TableHead>Error</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {services.map((service) => (
-                  <tr key={service.name}>
-                    <td>
+                  <TableRow key={service.name}>
+                    <TableCell>
                       <span className={service.ok ? "dot ok" : "dot bad"} />
-                    </td>
-                    <td className="mono">{service.name}</td>
-                    <td className="mono">{service.health_url}</td>
-                    <td>{service.status_code ?? "-"}</td>
-                    <td>{latencyLabel(service.latency_ms)}</td>
-                    <td>{formatTimestamp(service.checked_at)}</td>
-                    <td className="line-break">{service.error || "-"}</td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="mono">{service.name}</TableCell>
+                    <TableCell className="mono">{service.health_url}</TableCell>
+                    <TableCell>{service.status_code ?? "-"}</TableCell>
+                    <TableCell>{latencyLabel(service.latency_ms)}</TableCell>
+                    <TableCell>{formatTimestamp(service.checked_at)}</TableCell>
+                    <TableCell className="line-break">{service.error || "-"}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         ) : (
           <p className="error-text">{statuses.error?.message || "failed loading service snapshot"}</p>
@@ -347,9 +364,9 @@ export default async function HomePage() {
             <p className="muted">allowlisted binaries</p>
             <div className="actions-row" style={{ marginTop: "0.4rem" }}>
               {(config.data?.security.commandAllowlist || []).map((binary) => (
-                <span className="tag mono" key={binary}>
+                <Badge className="mono" variant="outline" key={binary}>
                   {binary}
-                </span>
+                </Badge>
               ))}
               {(config.data?.security.commandAllowlist || []).length === 0 && (
                 <span className="empty">no binaries configured</span>
@@ -360,16 +377,16 @@ export default async function HomePage() {
           <div>
             <p className="muted">frontend routes</p>
             <div className="actions-row" style={{ marginTop: "0.4rem" }}>
-              <Link href="/services" className="tag">
+              <Link href="/services" className={cn(badgeVariants({ variant: "muted" }), "mono route-pill")}>
                 /services
               </Link>
-              <Link href="/logs" className="tag">
+              <Link href="/logs" className={cn(badgeVariants({ variant: "muted" }), "mono route-pill")}>
                 /logs
               </Link>
-              <Link href="/env" className="tag">
+              <Link href="/env" className={cn(badgeVariants({ variant: "muted" }), "mono route-pill")}>
                 /env
               </Link>
-              <Link href="/actions" className="tag">
+              <Link href="/actions" className={cn(badgeVariants({ variant: "muted" }), "mono route-pill")}>
                 /actions
               </Link>
             </div>

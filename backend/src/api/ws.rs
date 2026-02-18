@@ -130,7 +130,9 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
                                             break;
                                         }
                                     }
-                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(
+                                        skipped,
+                                    )) => {
                                         let dropped_event = serde_json::json!({
                                             "event": "logs:dropped",
                                             "payload": {
@@ -159,7 +161,8 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
                 }
             }
             Err(_) => {
-                let _ = outgoing_tx.send(error_event("E_WS_BAD_PAYLOAD", "invalid websocket payload"));
+                let _ =
+                    outgoing_tx.send(error_event("E_WS_BAD_PAYLOAD", "invalid websocket payload"));
             }
         }
     }
